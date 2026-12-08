@@ -1,0 +1,24 @@
+# secrets
+.env
+credentials/*
+!credentials/.gitkeep
+
+# local data
+data/*
+!data/.gitkeep
+*.duckdb
+*.duckdb.wal
+
+# python
+.venv/
+__pycache__/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# tools
+.DS_Store
+.claude/settings.local.json

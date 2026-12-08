@@ -1,0 +1,34 @@
+"""Shared fixtures. Warehouse, registry and pipeline fixtures arrive with their phases."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
+
+import pytest
+
+from cdc_pipeline.config import Settings, load_settings
+
+
+@pytest.fixture
+def settings() -> Settings:
+    """Defaults plus test passwords; never reads the real environment."""
+    return load_settings(
+        {"SOURCE_DB_PASSWORD": "test-source-pw", "DEBEZIUM_DB_PASSWORD": "test-dbz-pw"}
+    )
+
+
+@pytest.fixture
+def clock() -> Callable[[], datetime]:
+    return lambda: datetime(2026, 12, 9, 10, 15, 0, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def _restore_logging() -> Iterator[None]:
+    """configure_logging binds a handler to the captured stderr of one test; undo it after."""
+    root = logging.getLogger()
+    handlers, level = list(root.handlers), root.level
+    yield
+    root.handlers[:] = handlers
+    root.setLevel(level)

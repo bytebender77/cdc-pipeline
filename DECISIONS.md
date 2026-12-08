@@ -1,0 +1,63 @@
+# DECISIONS
+
+Format: `D-NNN · date · decision` — why — alternatives considered. Newest at the bottom.
+Every deviation from docs/INTERFACES.md or docs/DESIGN.md gets an entry before the code changes.
+
+- **D-001 · 2026-12-09 · Airflow 3.0.6, `airflow standalone`, LocalExecutor, Postgres metadata DB.**
+  Airflow 2 reached end of life in April 2026. Alternatives: Airflow 2.10 (EOL), full multi-service
+  Airflow compose (heavier).
+- **D-002 · 2026-12-09 · DAG tasks are `BashOperator` calls to the `cdc` CLI in `/opt/cdc-venv`.**
+  Isolates our pinned dependencies from Airflow's constraints; pipeline runs and tests without
+  Airflow. Alternative: TaskFlow `@task` importing the package.
+- **D-003 · 2026-12-09 · Debezium JSON without schemas, `decimal.handling.mode=string`.**
+  Contracts provide types; no Schema Registry to run. Alternative: Avro + Schema Registry.
+- **D-004 · 2026-12-09 · SCD2 and fact changes computed in pure Python; warehouse does delete+insert by key in one transaction.**
+  Unit-testable, identical on DuckDB and BigQuery, batches are bounded. Alternative: SQL `MERGE`.
+- **D-005 · 2026-12-09 · Deletes create a deletion version (`is_deleted = true`).**
+  Keeps delete time and LSN. Alternative: only close the current version.
+- **D-006 · 2026-12-09 · Event time = `source.ts_ms` for c/u/d, `updated_at` for snapshot `r`; first snapshot version valid from 1970-01-01.**
+  Commit time is monotonic with LSN; snapshot rows have unknown start. Alternative: `updated_at` everywhere.
+- **D-007 · 2026-12-09 · Events with LSN ≤ the key's last applied LSN are skipped as stale; no mid-history rewrites.**
+  Per-key order is guaranteed by Kafka partitioning; corrections use `cdc rebuild-history`.
+- **D-008 · 2026-12-09 · `fact_orders` = one row per order (current state) with point-in-time sks resolved at `order_placed_at`, re-resolved every publish.**
+  Self-heals late-arriving and out-of-order dimensions. Revenue = paid + shipped.
+- **D-009 · 2026-12-09 · Source tables have no FKs or CHECKs.**
+  Lets the generator inject bad data and orphans; contracts are the enforcement point.
+- **D-010 · 2026-12-09 · Schema drift BLOCKs; resolved by a contract v2 (`ignored_columns` or a manual migration).**
+  Automatic DDL evolution is out of scope.
+- **D-011 · 2026-12-09 · Batch every 5 minutes, ≤ 5,000 events per partition, 3 partitions per topic.**
+  Keeps BigQuery load jobs (1,500/table/day) well inside quota.
+- **D-012 · 2026-12-09 · Any BLOCK blocks the whole batch; only G8/G9 are overridable (Airflow Variable `cdc_allow_gates`).**
+  Simple and safe; head-of-line blocking forces a decision.
+- **D-013 · 2026-12-09 · No enforced primary keys in either warehouse; uniqueness checked by audits and in-transaction invariants.**
+  BigQuery cannot enforce them; DuckDB 1.1 rejects delete-then-reinsert of a key in one transaction.
+- **D-014 · 2026-12-09 · BigQuery: billing-enabled project with budget alert; live tests opt-in (`RUN_BQ_TESTS=1`).**
+  The sandbox may not support DML — verify in Phase 11.
+- **D-015 · 2026-12-09 · Alerts = JSON log lines + optional webhook; no Prometheus/Grafana.**
+  Scope. Discussed in DESIGN §18.
+- **D-016 · 2026-12-09 · Project gets its own git repository (`git init` in the project folder, Phase 1).**
+  The folder currently sits inside a repository rooted at the Desktop.
+- **D-017 · 2026-12-09 · Version pins as listed in CONTEXT.md; Phase 1 verifies they install.**
+  Any substitution is logged here.
+- **D-018 · 2026-12-09 · Python 3.11 comes from a uv-managed interpreter on the dev machine; `make venv` falls back to `uv python find 3.11` when `python3.11` is not on PATH.**
+  No system Python 3.11 was installed. Alternative: install one with Homebrew.
+- **D-019 · 2026-12-09 · Only direct dependencies are pinned (`requirements*.txt`, `setuptools==75.6.0`); transitive ones float.**
+  Matches INTERFACES. Risk: a new transitive release can change CI. Alternative: a lock/constraints file.
+- **D-020 · 2026-12-09 · `pyproject.toml` declares no `dependencies`.** `requirements.txt` is the single list
+  (the Airflow image installs the package with `--no-deps`).
+- **D-021 · 2026-12-09 · An empty environment variable means "unset"; numeric settings have range checks.**
+  `.env` files often contain `NAME=`. `masked()` also hides `ALERT_WEBHOOK_URL` (it embeds a token).
+  Known gap: `repr(Settings)` still shows it, because INTERFACES §4.1 only marks the passwords `repr=False`.
+- **D-022 · 2026-12-09 · `ValidationResult.primary_key_value` uses a fixed entity → primary-key map in `types.py`.**
+  INTERFACES gives the property no other source for the column name.
+- **D-023 · 2026-12-09 · Time helpers and `new_batch_id` raise `ValueError` on a naive (or wrongly aware) datetime.**
+  Silently assuming local time would corrupt SCD2 intervals.
+- **D-024 · 2026-12-09 · `cdc` with no command, or a usage error, returns exit code 2.**
+- **D-025 · 2026-12-09 · All pinned versions verified; no substitutions (closes D-017).**
+  Python 3.11 on macOS arm64: every pin installs from wheels, `pip check` clean. Linux x86_64: wheels
+  resolve (not executed). Linux arm64, inside `apache/airflow:3.0.6-python3.11`: Airflow 3.0.6,
+  providers-standard 1.6.0, `from airflow.sdk import DAG`, `BashOperator(skip_on_exit_code=...)`,
+  `db migrate`, pool creation, requirements in an isolated venv, lint/mypy/pytest all work.
+  `quay.io/debezium/connect:2.7.3.Final` starts against `apache/kafka:3.8.0` and loads
+  PostgresConnector 2.7.3.Final (its Connect runtime is Kafka 3.7.0). `postgres:16.4` runs.
+  Not verified yet: a connector actually reading from Postgres (Phase 3), the CI workflow on GitHub.

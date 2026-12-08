@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools==75.6.0"]
+build-backend = "setuptools.build_meta"
+
+# Runtime dependencies are pinned in requirements.txt only, so there is one source of truth.
+[project]
+name = "cdc-pipeline"
+description = "CDC from PostgreSQL through Kafka into a warehouse with SCD2 history"
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dynamic = ["version"]
+
+[project.scripts]
+cdc = "cdc_pipeline.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "cdc_pipeline.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src/cdc_pipeline"]
+
+[[tool.mypy.overrides]]
+module = ["confluent_kafka", "confluent_kafka.*", "google.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not e2e and not bigquery'"
+markers = [
+    "e2e: needs the docker compose stack (make up)",
+    "bigquery: needs a real BigQuery project",
+]
