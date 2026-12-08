@@ -101,7 +101,8 @@ Rules for every phase:
 **Files**
 `docker-compose.yml` (service `postgres` only), `postgres/init/01_schema.sql`, `postgres/init/02_roles.sh`,
 `src/cdc_pipeline/generator/{__init__,seed,bad_data,traffic}.py`, `cli.py` (add `seed`, `generate`),
-`Makefile` (add `up`, `down`, `reset`, `psql`, `seed`, `generate`),
+`Makefile` (add `up`, `down`, `reset`, `psql`, `seed`, `generate`; targets that run the pipeline
+load `.env`, see DECISIONS.md D-026),
 `tests/unit/test_bad_data.py`, `tests/unit/test_traffic.py`, `tests/e2e/test_source_db.py`.
 
 **Requirements**

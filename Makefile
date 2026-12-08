@@ -1,8 +1,17 @@
 PY311 ?= $(shell command -v python3.11 || uv python find 3.11 2>/dev/null)
 # Use the project venv when it exists, otherwise whatever `python` is on PATH (CI).
 PYTHON ?= $(if $(wildcard .venv/bin/python),.venv/bin/python,python)
+CDC ?= $(if $(wildcard .venv/bin/cdc),.venv/bin/cdc,cdc)
 
-.PHONY: venv install lint format typecheck test test-e2e
+# Targets that run the pipeline load this file (DECISIONS.md D-026). The shell sources it,
+# because `include` would let make expand `$` inside values.
+ENV_FILE ?= .env
+ENV_PATH = $(if $(filter /%,$(ENV_FILE)),$(ENV_FILE),./$(ENV_FILE))
+LOAD_ENV = set -a; . "$(ENV_PATH)"; set +a;
+COMPOSE = docker compose --env-file $(ENV_FILE)
+PSQL_USER ?= app
+
+.PHONY: venv install lint format typecheck test test-e2e check-env up down reset psql seed generate
 
 venv:
 	$(if $(PY311),,$(error Python 3.11 not found. Install it, e.g. `uv python install 3.11`))
@@ -26,5 +35,27 @@ typecheck:
 test:
 	$(PYTHON) -m pytest
 
-test-e2e:
-	$(PYTHON) -m pytest -m e2e
+test-e2e: check-env
+	$(LOAD_ENV) $(PYTHON) -m pytest -m e2e
+
+check-env:
+	@test -f "$(ENV_PATH)" || { echo "$(ENV_FILE) not found. Run: cp .env.example .env, then set the passwords." >&2; exit 1; }
+
+up: check-env
+	$(COMPOSE) up -d --wait
+
+down: check-env
+	$(COMPOSE) down
+
+# Deletes the database volume: the next `make up` runs the init scripts again.
+reset: check-env
+	$(COMPOSE) down -v
+
+psql: check-env
+	$(COMPOSE) exec postgres psql -U $(PSQL_USER) -d shop $(ARGS)
+
+seed: check-env
+	$(LOAD_ENV) $(CDC) seed $(ARGS)
+
+generate: check-env
+	$(LOAD_ENV) $(CDC) generate $(ARGS)

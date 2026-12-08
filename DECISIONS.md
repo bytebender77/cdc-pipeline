@@ -61,3 +61,31 @@ Every deviation from docs/INTERFACES.md or docs/DESIGN.md gets an entry before t
   `quay.io/debezium/connect:2.7.3.Final` starts against `apache/kafka:3.8.0` and loads
   PostgresConnector 2.7.3.Final (its Connect runtime is Kafka 3.7.0). `postgres:16.4` runs.
   Not verified yet: a connector actually reading from Postgres (Phase 3), the CI workflow on GitHub.
+- **D-026 · 2026-12-09 · The `Makefile` loads `.env` for targets that run the pipeline (from Phase 2). Approved by the project owner.**
+  `cdc` still reads only environment variables. The recipe's shell sources the file
+  (`set -a; . ./.env; set +a`) instead of `include .env`, because make would expand `$` inside values.
+  `lint`, `typecheck` and `test` do not load it, so tests never depend on local settings. Running `cdc`
+  directly needs the same `set -a` line first. Alternative: `cdc` loading `.env` itself.
+- **D-027 · 2026-12-09 · Compose publishes Postgres on `127.0.0.1` only, on host port `SOURCE_DB_PORT` (default 5433).**
+  One variable moves both the container and the client. Needed on the dev machine, where a
+  system-installed PostgreSQL already listens on 5433 (use 5434). The healthcheck checks TCP,
+  because during the init scripts Postgres answers on its Unix socket only.
+- **D-028 · 2026-12-09 · `run_traffic` runs until `duration_seconds` have passed and sleeps the rest of each `1/rate` slot.**
+  Sleeping the full `1/rate` on top of the database time drifted (30 s at 5/s gave 137 operations).
+  Measured afterwards on the dev machine: 20 s at 5/s gave 97 operations; `burst` (target 50/s for
+  10 s) gave 408, because one single-threaded operation takes longer than the 20 ms slot. The count
+  of operations can differ between runs with the same seed. Alternative: a fixed operation count.
+- **D-029 · 2026-12-09 · Generator behaviour where the plan was silent.**
+  Manifest `op` is the Debezium letter (`c`/`u`) and `pk` an integer; a line is written after its
+  transaction commits. Deletes are never corrupted. `insert_order` with no customer or product
+  inserts one first. Scenario counters in the summary are `mass_delete_order` and
+  `schema_drift_update`. Repeated price updates stay within the contract range (0.01 to 100000).
+- **D-030 · 2026-12-09 · `generator/seed.py` also holds the row builders and `insert_row` that traffic reuses; `traffic.py` exceeds the 250-line aim.**
+  Splitting it would add a module that the INTERFACES file tree does not list.
+- **D-031 · 2026-12-09 · Known limitation: a bad row stays bad until a later operation overwrites the bad column.**
+  Only `future_updated_at` repairs itself (the trigger). A later good update of such a row can be
+  quarantined without a new manifest line, so from Phase 7 on, quarantined events may outnumber
+  manifest lines. Compare by distinct keys.
+- **D-032 · 2026-12-09 · `make reset` deletes only the Postgres volume.**
+  A new database restarts its LSNs, so once a warehouse exists (Phase 6) its file must be reset
+  with it, or new events would be skipped as stale (D-007). To be handled in that phase.

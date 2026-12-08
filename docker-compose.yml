@@ -1,0 +1,29 @@
+# Local runtime (docs/DESIGN.md §2.4). Kafka, Connect and Airflow arrive in later phases.
+# Run it through `make up`, which passes .env to compose.
+name: cdc-pipeline
+
+services:
+  postgres:
+    image: postgres:16.4
+    command: >-
+      postgres -c wal_level=logical -c max_replication_slots=4 -c max_wal_senders=4
+    environment:
+      POSTGRES_DB: shop
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      SOURCE_DB_PASSWORD: ${SOURCE_DB_PASSWORD:?set SOURCE_DB_PASSWORD in .env}
+      DEBEZIUM_DB_PASSWORD: ${DEBEZIUM_DB_PASSWORD:?set DEBEZIUM_DB_PASSWORD in .env}
+    ports:
+      - "127.0.0.1:${SOURCE_DB_PORT:-5433}:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # TCP on purpose: while the init scripts run, Postgres listens on the Unix socket only.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d shop"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+volumes:
+  pg_data:

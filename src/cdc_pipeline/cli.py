@@ -7,13 +7,24 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import random
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any, get_args
+
+import psycopg
 
 from cdc_pipeline import __version__
 from cdc_pipeline.config import Settings, load_settings
-from cdc_pipeline.errors import CdcError, exit_code_for
+from cdc_pipeline.errors import CdcError, ConfigError, exit_code_for
+from cdc_pipeline.generator.seed import seed_database
+from cdc_pipeline.generator.traffic import Scenario, TrafficConfig, run_traffic
 from cdc_pipeline.logging_setup import configure_logging, get_logger
+from cdc_pipeline.timeutil import isoformat_z
 
 _log = get_logger(__name__)
 
@@ -21,6 +32,89 @@ _log = get_logger(__name__)
 def _config_show(args: argparse.Namespace, settings: Settings) -> int:
     print(json.dumps(settings.masked(), indent=2))
     return 0
+
+
+@contextmanager
+def _source_connection(settings: Settings) -> Iterator[psycopg.Connection[Any]]:
+    """Autocommit, so each `conn.transaction()` block is one real transaction."""
+    dsn = settings.source_dsn()
+    try:
+        with psycopg.connect(dsn, autocommit=True, connect_timeout=10) as conn:
+            yield conn
+    except psycopg.Error as exc:
+        raise CdcError(f"source database: {exc}") from exc
+
+
+def _seed(args: argparse.Namespace, settings: Settings) -> int:
+    with _source_connection(settings) as conn:
+        try:
+            counts = seed_database(
+                conn, args.customers, args.products, args.orders, random.Random(args.seed)
+            )
+        except ValueError as exc:
+            raise ConfigError(str(exc)) from exc
+    print(json.dumps(counts))
+    return 0
+
+
+def _generate(args: argparse.Namespace, settings: Settings) -> int:
+    config = TrafficConfig(
+        rate_per_second=args.rate,
+        duration_seconds=args.duration,
+        bad_data_rate=args.bad_rate,
+        scenario=args.scenario,
+        seed=args.seed,
+        manifest_path=args.manifest,
+    )
+    with _source_connection(settings) as conn:
+        summary = run_traffic(conn, config)
+    result = asdict(summary)
+    result["started_at"] = isoformat_z(summary.started_at)
+    result["finished_at"] = isoformat_z(summary.finished_at)
+    print(json.dumps(result))
+    return 0
+
+
+def _count(text: str) -> int:
+    value = int(text)
+    if value < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return value
+
+
+def _rate(text: str) -> float:
+    value = float(text)
+    if not (math.isfinite(value) and value > 0):
+        raise argparse.ArgumentTypeError("must be more than 0")
+    return value
+
+
+def _fraction(text: str) -> float:
+    value = float(text)
+    if not 0 <= value <= 1:
+        raise argparse.ArgumentTypeError("must be between 0 and 1")
+    return value
+
+
+def _add_generator_commands(
+    commands: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
+    seed = commands.add_parser("seed", help="insert valid starting rows into the source database")
+    seed.add_argument("--customers", type=_count, default=200)
+    seed.add_argument("--products", type=_count, default=50)
+    seed.add_argument("--orders", type=_count, default=500)
+    seed.add_argument("--seed", type=int, default=42)
+    seed.set_defaults(handler=_seed)
+
+    defaults = TrafficConfig()
+    generate = commands.add_parser("generate", help="run traffic against the source database")
+    generate.add_argument("--rate", type=_rate, default=defaults.rate_per_second)
+    generate.add_argument("--duration", type=_count, default=defaults.duration_seconds)
+    generate.add_argument("--bad-rate", type=_fraction, default=defaults.bad_data_rate)
+    generate.add_argument("--scenario", choices=get_args(Scenario), default=defaults.scenario)
+    generate.add_argument("--seed", type=int, default=defaults.seed)
+    generate.add_argument("--manifest", type=Path, default=defaults.manifest_path)
+    generate.set_defaults(handler=_generate)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -33,6 +127,7 @@ def build_parser() -> argparse.ArgumentParser:
     show = config_commands.add_parser("show", help="print settings with secrets masked")
     show.set_defaults(handler=_config_show)
 
+    _add_generator_commands(commands)
     return parser
 
 
