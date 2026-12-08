@@ -1,0 +1,32 @@
+{
+  "before": null,
+  "after": {
+    "order_id": 501,
+    "customer_id": 1,
+    "product_id": 1,
+    "quantity": 3,
+    "status": "placed",
+    "updated_at": "2026-12-08T20:58:40.502650Z"
+  },
+  "source": {
+    "version": "2.7.3.Final",
+    "connector": "postgresql",
+    "name": "cdc",
+    "ts_ms": 1796763520503,
+    "snapshot": "false",
+    "db": "shop",
+    "sequence": "[\"26807656\",\"26807656\"]",
+    "ts_us": 1796763520503077,
+    "ts_ns": 1796763520503077000,
+    "schema": "public",
+    "table": "orders",
+    "txId": 768,
+    "lsn": 26807656,
+    "xmin": null
+  },
+  "transaction": null,
+  "op": "c",
+  "ts_ms": 1796763520688,
+  "ts_us": 1796763520688984,
+  "ts_ns": 1796763520688984501
+}

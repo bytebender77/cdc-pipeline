@@ -10,8 +10,12 @@ ENV_PATH = $(if $(filter /%,$(ENV_FILE)),$(ENV_FILE),./$(ENV_FILE))
 LOAD_ENV = set -a; . "$(ENV_PATH)"; set +a;
 COMPOSE = docker compose --env-file $(ENV_FILE)
 PSQL_USER ?= app
+KAFKA_BIN = /opt/kafka/bin
+# `make consume` stops after this many messages.
+MAX ?= 5
 
-.PHONY: venv install lint format typecheck test test-e2e check-env up down reset psql seed generate
+.PHONY: venv install lint format typecheck test test-e2e check-env up down reset psql seed generate \
+	register topics consume
 
 venv:
 	$(if $(PY311),,$(error Python 3.11 not found. Install it, e.g. `uv python install 3.11`))
@@ -47,7 +51,7 @@ up: check-env
 down: check-env
 	$(COMPOSE) down
 
-# Deletes the database volume: the next `make up` runs the init scripts again.
+# Deletes the database and Kafka volumes: the next `make up` starts from nothing.
 reset: check-env
 	$(COMPOSE) down -v
 
@@ -59,3 +63,14 @@ seed: check-env
 
 generate: check-env
 	$(LOAD_ENV) $(CDC) generate $(ARGS)
+
+register: check-env
+	$(LOAD_ENV) $(CDC) connector register
+
+topics: check-env
+	$(COMPOSE) exec kafka $(KAFKA_BIN)/kafka-topics.sh --bootstrap-server localhost:9092 --list
+
+consume: check-env
+	$(if $(TOPIC),,$(error Usage: make consume TOPIC=cdc.public.customers))
+	$(COMPOSE) exec kafka $(KAFKA_BIN)/kafka-console-consumer.sh --bootstrap-server localhost:9092 \
+		--topic $(TOPIC) --from-beginning --max-messages $(MAX) $(ARGS)

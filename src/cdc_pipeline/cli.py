@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import random
 import sys
 from collections.abc import Iterator, Sequence
@@ -20,17 +21,45 @@ import psycopg
 
 from cdc_pipeline import __version__
 from cdc_pipeline.config import Settings, load_settings
-from cdc_pipeline.errors import CdcError, ConfigError, exit_code_for
+from cdc_pipeline.connector import (
+    ConnectClient,
+    is_running,
+    register_connector,
+    render_connector_config,
+)
+from cdc_pipeline.errors import CdcError, ConfigError, ConnectorError, exit_code_for
 from cdc_pipeline.generator.seed import seed_database
 from cdc_pipeline.generator.traffic import Scenario, TrafficConfig, run_traffic
 from cdc_pipeline.logging_setup import configure_logging, get_logger
 from cdc_pipeline.timeutil import isoformat_z
 
 _log = get_logger(__name__)
+CONNECTOR_TEMPLATE = Path("debezium/postgres-connector.json")  # relative to the project folder
 
 
 def _config_show(args: argparse.Namespace, settings: Settings) -> int:
     print(json.dumps(settings.masked(), indent=2))
+    return 0
+
+
+def _connector_register(args: argparse.Namespace, settings: Settings) -> int:
+    config = render_connector_config(CONNECTOR_TEMPLATE, os.environ)
+    client = ConnectClient(settings.connect_url)
+    status = register_connector(client, settings.connector_name, config)
+    print(json.dumps(status, indent=2))
+    if not is_running(status):
+        raise ConnectorError(f"connector {settings.connector_name} is not running")
+    return 0
+
+
+def _connector_status(args: argparse.Namespace, settings: Settings) -> int:
+    status = ConnectClient(settings.connect_url).connector_status(settings.connector_name)
+    print(json.dumps(status, indent=2))
+    return 0
+
+
+def _connector_restart(args: argparse.Namespace, settings: Settings) -> int:
+    ConnectClient(settings.connect_url).restart_connector(settings.connector_name)
     return 0
 
 
@@ -117,6 +146,17 @@ def _add_generator_commands(
     generate.set_defaults(handler=_generate)
 
 
+def _add_connector_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    connector = commands.add_parser("connector", help="manage the Debezium connector")
+    actions = connector.add_subparsers(dest="connector_command", required=True)
+    for name, handler, text in (
+        ("register", _connector_register, "create or update the connector, print its status"),
+        ("status", _connector_status, "print the connector status"),
+        ("restart", _connector_restart, "restart the connector and its tasks"),
+    ):
+        actions.add_parser(name, help=text).set_defaults(handler=handler)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cdc", description="cdc-pipeline command line")
     parser.add_argument("--version", action="version", version=__version__)
@@ -127,6 +167,7 @@ def build_parser() -> argparse.ArgumentParser:
     show = config_commands.add_parser("show", help="print settings with secrets masked")
     show.set_defaults(handler=_config_show)
 
+    _add_connector_commands(commands)
     _add_generator_commands(commands)
     return parser
 

@@ -69,7 +69,8 @@ def test_tables_and_columns(conn: psycopg.Connection[Any]) -> None:
     )
     columns: dict[str, list[tuple[str, str]]] = {}
     for table, column, data_type in rows:
-        columns.setdefault(table, []).append((column, data_type))
+        if column != "loyalty_points":  # added for good by `generate --scenario schema_drift`
+            columns.setdefault(table, []).append((column, data_type))
     timestamp = ("updated_at", "timestamp with time zone")
     assert columns == {
         "customers": [

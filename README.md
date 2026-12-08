@@ -4,8 +4,8 @@ Change data capture from PostgreSQL (`customers`, `products`, `orders`) through 
 into a warehouse (DuckDB locally, BigQuery in production), loaded in bounded write-audit-publish
 batches, with SCD Type 2 history, versioned data contracts and quality gates.
 
-**Status:** Phase 2 of 12 built (skeleton and CI; source database and traffic generator). Changes
-are not captured yet: Kafka and Debezium are Phase 3.
+**Status:** Phase 3 of 12 built (skeleton and CI; source database and traffic generator; Debezium
+and Kafka). Changes reach Kafka but are not loaded into a warehouse yet.
 
 ## Quickstart
 
@@ -34,7 +34,7 @@ cdc config show
 `cdc` reads settings from environment variables; `.env.example` lists them all. It does not load
 `.env` by itself, but the `make` targets below do.
 
-## Source database and traffic
+## Run the stack
 
 Needs Docker. Copy the example settings, then replace every `change-me` (letters and digits only).
 If another Postgres already uses port 5433, also set `SOURCE_DB_PORT=5434`.
@@ -57,8 +57,33 @@ make generate ARGS="--duration 30 --bad-rate 0.1 --seed 7"
 
 Scenarios: `--scenario burst`, `mass_delete`, `schema_drift` or `orphans`. Rows written with a bad
 value are listed in `data/generator_manifest.jsonl`. `make psql` opens a SQL shell, `make down`
-stops the database, `make reset` also deletes its data, and `make test-e2e` runs the tests that need
-the running database.
+stops the stack, `make reset` also deletes its data, and `make test-e2e` runs the tests that need
+the running stack.
+
+## Change capture
+
+Seed before registering, so Debezium's first snapshot has rows to read.
+
+```bash
+make register
+```
+
+```bash
+make topics
+```
+
+```bash
+make consume TOPIC=cdc.public.orders
+```
+
+`consume` stops after 5 messages. To keep watching for new changes, use a large limit and stop it
+with Ctrl+C:
+
+```bash
+make consume TOPIC=cdc.public.orders MAX=100000
+```
+
+`make reset` deletes the database and Kafka data together; register again afterwards.
 
 To run `cdc` directly, load the settings first:
 

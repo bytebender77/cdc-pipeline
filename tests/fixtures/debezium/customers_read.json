@@ -1,0 +1,32 @@
+{
+  "before": null,
+  "after": {
+    "customer_id": 1,
+    "name": "Diya Bose",
+    "email": "diya.bose777573@example.com",
+    "city": "Hyderabad",
+    "tier": "bronze",
+    "updated_at": "2026-12-08T20:58:11.652750Z"
+  },
+  "source": {
+    "version": "2.7.3.Final",
+    "connector": "postgresql",
+    "name": "cdc",
+    "ts_ms": 1796763492688,
+    "snapshot": "first",
+    "db": "shop",
+    "sequence": "[null,\"26806488\"]",
+    "ts_us": 1796763492688832,
+    "ts_ns": 1796763492688832000,
+    "schema": "public",
+    "table": "customers",
+    "txId": 763,
+    "lsn": 26806488,
+    "xmin": null
+  },
+  "transaction": null,
+  "op": "r",
+  "ts_ms": 1796763492775,
+  "ts_us": 1796763492775956,
+  "ts_ns": 1796763492775956919
+}

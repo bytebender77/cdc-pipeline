@@ -89,3 +89,22 @@ Every deviation from docs/INTERFACES.md or docs/DESIGN.md gets an entry before t
 - **D-032 · 2026-12-09 · `make reset` deletes only the Postgres volume.**
   A new database restarts its LSNs, so once a warehouse exists (Phase 6) its file must be reset
   with it, or new events would be skipped as stale (D-007). To be handled in that phase.
+- **D-033 · 2026-12-09 · Kafka data is on a named volume `kafka_data`.**
+  Topics, connector offsets and consumer offsets live in Kafka; without it `make down` would lose
+  them and the next register would snapshot again. Checked: after `make down` / `make up` the
+  connector resumed with no new snapshot and no new messages. `make reset` deletes it.
+- **D-034 · 2026-12-09 · Kafka's host port is published on `127.0.0.1` and `[::1]`; Connect's on `127.0.0.1`.**
+  `localhost` resolves to `::1` first, and the Kafka client logs a failure per connection when only
+  IPv4 listens. Connect's REST API has no authentication and returns the database password.
+- **D-035 · 2026-12-09 · `register_connector` in `connector.py` (not in INTERFACES §4.24) holds the register logic.**
+  It retries for 60 s while Connect does not answer (no HTTP reply, or 409 while rebalancing; a
+  reset connection counts, because Docker's port proxy resets rather than refuses), then waits for
+  the connector and task to settle. `cdc connector register` exits 1 if they are not RUNNING. The
+  PUT reply echoes the password, so it is never printed.
+- **D-036 · 2026-12-09 · An empty variable is "missing" when rendering the connector template.**
+  Consistent with D-021; otherwise Connect would be given an empty password.
+- **D-037 · 2026-12-09 · `make consume` takes `MAX` (default 5) and `ARGS`.**
+  The plan fixes `--max-messages 5` from the beginning, but its manual check expects to see a new
+  `u` event, which five snapshot messages never reach. The default is unchanged.
+- **D-038 · 2026-12-09 · The e2e column check ignores `loyalty_points`.**
+  `generate --scenario schema_drift` adds it for good, which would fail the Phase 2 test.

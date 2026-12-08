@@ -1,0 +1,32 @@
+{
+  "before": null,
+  "after": {
+    "customer_id": 201,
+    "name": "Asha Rao",
+    "email": "asha.rao1@example.com",
+    "city": "Mumbai",
+    "tier": "silver",
+    "updated_at": "2026-12-08T20:58:38.239731Z"
+  },
+  "source": {
+    "version": "2.7.3.Final",
+    "connector": "postgresql",
+    "name": "cdc",
+    "ts_ms": 1796763518241,
+    "snapshot": "false",
+    "db": "shop",
+    "sequence": "[null,\"26806584\"]",
+    "ts_us": 1796763518241163,
+    "ts_ns": 1796763518241163000,
+    "schema": "public",
+    "table": "customers",
+    "txId": 764,
+    "lsn": 26806584,
+    "xmin": null
+  },
+  "transaction": null,
+  "op": "c",
+  "ts_ms": 1796763518623,
+  "ts_us": 1796763518623783,
+  "ts_ns": 1796763518623783125
+}
