@@ -1,4 +1,4 @@
-"""Shared fixtures. Warehouse and pipeline fixtures arrive with their phases."""
+"""Shared fixtures. Pipeline fixtures arrive with their phases."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import pytest
 
 from cdc_pipeline.config import Settings, load_settings
 from cdc_pipeline.contracts import ContractRegistry, load_registry
+from cdc_pipeline.warehouse.duckdb_adapter import DuckDBWarehouse
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -32,6 +33,14 @@ def clock() -> Callable[[], datetime]:
 def registry() -> ContractRegistry:
     """The real contracts of the project."""
     return load_registry(ROOT / "contracts")
+
+
+@pytest.fixture
+def duckdb_wh() -> Iterator[DuckDBWarehouse]:
+    """An empty in-memory warehouse with every table."""
+    with DuckDBWarehouse(":memory:") as warehouse:
+        warehouse.create_tables()
+        yield warehouse
 
 
 @pytest.fixture(autouse=True)

@@ -123,3 +123,19 @@ Every deviation from docs/INTERFACES.md or docs/DESIGN.md gets an entry before t
   Same reason as D-030: the INTERFACES file tree has one loader module.
 - **D-043 · 2026-12-09 · CI runs `cdc contracts check`, and `test_schema` compares `schema.py` with the DDL in INTERFACES.md.**
   The document and the code cannot drift apart unnoticed.
+- **D-044 · 2026-12-09 · Query parameters are checked by the DuckDB adapter.**
+  Only `@name`s that were supplied are rewritten to `$name`, so an `@` inside a literal survives, and
+  each statement gets only the parameters it uses (DuckDB rejects extra ones). A value of `None`, a
+  naive datetime or another type is a `ValueError` (a `WarehouseError` inside `publish`).
+- **D-045 · 2026-12-09 · Opening the DuckDB file retries only when it is locked.**
+  Other errors fail at once. A read-only open of a missing file says to run `cdc init-warehouse`; a
+  writing open creates the parent folder.
+- **D-046 · 2026-12-09 · `insert_rows` is all or nothing, and checks table and column names first.**
+  Wrong names are a `ValueError` and nothing is written.
+- **D-047 · 2026-12-09 · `cdc query` doubles `{` and `}` before running the SQL.**
+  `WarehouseAdapter.query` treats its argument as a template, and typed SQL is not one. So table names
+  are written plainly, and DuckDB struct literals work.
+- **D-048 · 2026-12-09 · DuckDB inserts stay `executemany`, as INTERFACES says, although it is slow.**
+  Measured on the development Mac (1,000 and 5,000 rows into `raw_cdc_events` and `fact_orders`):
+  about 800 to 1,700 rows per second. Multi-row `VALUES` was no faster (about 1,000). Revisit if the
+  Phase 12 throughput figures need it. `cli.py` is also slightly over the 250-line aim.

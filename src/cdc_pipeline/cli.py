@@ -14,6 +14,7 @@ import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, get_args
 
@@ -34,6 +35,7 @@ from cdc_pipeline.generator.seed import seed_database
 from cdc_pipeline.generator.traffic import Scenario, TrafficConfig, run_traffic
 from cdc_pipeline.logging_setup import configure_logging, get_logger
 from cdc_pipeline.timeutil import isoformat_z
+from cdc_pipeline.warehouse.factory import make_warehouse
 
 _log = get_logger(__name__)
 CONNECTOR_TEMPLATE = Path("debezium/postgres-connector.json")  # relative to the project folder
@@ -62,6 +64,30 @@ def _contracts_check(args: argparse.Namespace, settings: Settings) -> int:
         extra={"directory": str(directory), "active": registry.active_versions()},
     )
     return 2 if any(issue.severity == "ERROR" for issue in issues) else 0
+
+
+def _init_warehouse(args: argparse.Namespace, settings: Settings) -> int:
+    with make_warehouse(settings) as warehouse:
+        warehouse.create_tables()
+    _log.info("warehouse ready", extra={"backend": settings.warehouse_backend})
+    return 0
+
+
+def _json_value(value: object) -> str:
+    if isinstance(value, datetime) and value.tzinfo is not None:
+        return isoformat_z(value)
+    if isinstance(value, date):
+        return value.isoformat()
+    return str(value)  # Decimal stays exact
+
+
+def _query(args: argparse.Namespace, settings: Settings) -> int:
+    # The SQL is the user's own, not a template, so braces must survive rendering.
+    sql = args.sql.replace("{", "{{").replace("}", "}}")
+    with make_warehouse(settings, read_only=True) as warehouse:
+        for row in warehouse.query(sql):
+            print(json.dumps(row, default=_json_value))
+    return 0
 
 
 def _connector_register(args: argparse.Namespace, settings: Settings) -> int:
@@ -194,6 +220,12 @@ def build_parser() -> argparse.ArgumentParser:
     check = contract_commands.add_parser("check", help="check contract versions and tables")
     check.add_argument("--dir", type=Path, help="contracts folder (default: CONTRACTS_DIR)")
     check.set_defaults(handler=_contracts_check)
+
+    init = commands.add_parser("init-warehouse", help="create the warehouse tables if missing")
+    init.set_defaults(handler=_init_warehouse)
+    query = commands.add_parser("query", help="run read-only SQL on the warehouse")
+    query.add_argument("sql", metavar="SQL")
+    query.set_defaults(handler=_query)
 
     _add_connector_commands(commands)
     _add_generator_commands(commands)

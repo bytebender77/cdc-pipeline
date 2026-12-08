@@ -1,1 +1,1 @@
-"""Warehouse table definitions; adapters arrive in later phases."""
+"""The warehouse: table definitions, SQL templates and backend adapters."""

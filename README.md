@@ -4,9 +4,9 @@ Change data capture from PostgreSQL (`customers`, `products`, `orders`) through 
 into a warehouse (DuckDB locally, BigQuery in production), loaded in bounded write-audit-publish
 batches, with SCD Type 2 history, versioned data contracts and quality gates.
 
-**Status:** Phase 4 of 12 built (source database and traffic generator; Debezium and Kafka; event
-parsing, data contracts and table definitions). Changes reach Kafka and can be validated, but are not
-loaded into a warehouse yet.
+**Status:** Phase 5 of 12 built (source database and traffic generator; Debezium and Kafka; event
+parsing, data contracts and table definitions; the warehouse adapter on DuckDB). Changes reach Kafka
+and the warehouse tables can be created, but nothing loads them from Kafka yet.
 
 ## Quickstart
 
@@ -100,6 +100,22 @@ versions are compatible and that the warehouse tables can hold them:
 ```bash
 cdc contracts check
 ```
+
+## Warehouse
+
+Locally the warehouse is one DuckDB file (`DUCKDB_PATH`, default `data/warehouse.duckdb`). Create the
+tables, then look at them with read-only SQL, one JSON line per row:
+
+```bash
+cdc init-warehouse
+```
+
+```bash
+cdc query "SELECT table_name FROM information_schema.tables ORDER BY 1"
+```
+
+DuckDB lets only one process write to the file, and nobody else can open it meanwhile; `cdc` waits up
+to 30 seconds for the lock.
 
 ## Documents
 
