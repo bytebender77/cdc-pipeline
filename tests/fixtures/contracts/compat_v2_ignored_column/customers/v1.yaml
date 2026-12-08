@@ -1,0 +1,51 @@
+contract_version: 1
+entity: customers
+status: deprecated
+owner: data-platform
+description: Customer master data from the shop OLTP database.
+source_table: public.customers
+primary_key: customer_id
+
+columns:
+  - name: customer_id
+    type: integer
+    nullable: false
+    description: Source primary key.
+    checks:
+      - min: 1
+  - name: name
+    type: string
+    nullable: false
+    checks:
+      - max_length: 200
+  - name: email
+    type: string
+    nullable: false
+    checks:
+      - regex: '^[^@\s]+@[^@\s]+\.[^@\s]+$'
+      - max_length: 320
+  - name: city
+    type: string
+    nullable: true
+    checks:
+      - max_length: 100
+  - name: tier
+    type: string
+    nullable: false
+    checks:
+      - allowed_values: [bronze, silver, gold]
+  - name: updated_at
+    type: timestamp
+    nullable: false
+    checks:
+      - not_in_future: {tolerance_seconds: 300}
+
+ignored_columns: []
+
+quality:
+  max_quarantine_rate: 0.05
+  max_delete_ratio: 0.5
+  min_events_for_ratio_checks: 20
+
+scd2:
+  tracked_columns: [name, email, city, tier]

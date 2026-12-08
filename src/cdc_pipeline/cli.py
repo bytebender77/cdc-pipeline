@@ -27,6 +27,8 @@ from cdc_pipeline.connector import (
     register_connector,
     render_connector_config,
 )
+from cdc_pipeline.contracts.compat import CompatIssue, check_registry
+from cdc_pipeline.contracts.loader import load_registry
 from cdc_pipeline.errors import CdcError, ConfigError, ConnectorError, exit_code_for
 from cdc_pipeline.generator.seed import seed_database
 from cdc_pipeline.generator.traffic import Scenario, TrafficConfig, run_traffic
@@ -40,6 +42,26 @@ CONNECTOR_TEMPLATE = Path("debezium/postgres-connector.json")  # relative to the
 def _config_show(args: argparse.Namespace, settings: Settings) -> int:
     print(json.dumps(settings.masked(), indent=2))
     return 0
+
+
+def _issue_line(issue: CompatIssue) -> str:
+    versions = f"v{issue.to_version}"
+    if issue.from_version is not None:
+        versions = f"v{issue.from_version}->v{issue.to_version}"
+    return f"{issue.severity} {issue.entity} {versions}: {issue.message}"
+
+
+def _contracts_check(args: argparse.Namespace, settings: Settings) -> int:
+    directory = args.dir or settings.contracts_dir
+    registry = load_registry(directory)
+    issues = check_registry(registry)
+    for issue in issues:
+        print(_issue_line(issue))
+    _log.info(
+        "contracts checked",
+        extra={"directory": str(directory), "active": registry.active_versions()},
+    )
+    return 2 if any(issue.severity == "ERROR" for issue in issues) else 0
 
 
 def _connector_register(args: argparse.Namespace, settings: Settings) -> int:
@@ -166,6 +188,12 @@ def build_parser() -> argparse.ArgumentParser:
     config_commands = config.add_subparsers(dest="config_command", required=True)
     show = config_commands.add_parser("show", help="print settings with secrets masked")
     show.set_defaults(handler=_config_show)
+
+    contracts = commands.add_parser("contracts", help="inspect data contracts")
+    contract_commands = contracts.add_subparsers(dest="contracts_command", required=True)
+    check = contract_commands.add_parser("check", help="check contract versions and tables")
+    check.add_argument("--dir", type=Path, help="contracts folder (default: CONTRACTS_DIR)")
+    check.set_defaults(handler=_contracts_check)
 
     _add_connector_commands(commands)
     _add_generator_commands(commands)

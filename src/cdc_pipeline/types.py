@@ -14,6 +14,7 @@ ENTITIES: tuple[Entity, ...] = ("customers", "products", "orders")
 Op = Literal["c", "u", "d", "r"]  # create, update, delete, read (snapshot)
 GateAction = Literal["BLOCK", "QUARANTINE", "ALERT"]
 ViolationLevel = Literal["SCHEMA", "ROW"]
+Row = dict[str, Any]  # keys are exactly the column names of one warehouse table
 
 _PRIMARY_KEY_COLUMNS: dict[Entity, str] = {
     "customers": "customer_id",

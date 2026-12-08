@@ -4,8 +4,9 @@ Change data capture from PostgreSQL (`customers`, `products`, `orders`) through 
 into a warehouse (DuckDB locally, BigQuery in production), loaded in bounded write-audit-publish
 batches, with SCD Type 2 history, versioned data contracts and quality gates.
 
-**Status:** Phase 3 of 12 built (skeleton and CI; source database and traffic generator; Debezium
-and Kafka). Changes reach Kafka but are not loaded into a warehouse yet.
+**Status:** Phase 4 of 12 built (source database and traffic generator; Debezium and Kafka; event
+parsing, data contracts and table definitions). Changes reach Kafka and can be validated, but are not
+loaded into a warehouse yet.
 
 ## Quickstart
 
@@ -89,6 +90,15 @@ To run `cdc` directly, load the settings first:
 
 ```bash
 set -a; . ./.env; set +a
+```
+
+## Data contracts
+
+One YAML file per version in `contracts/<entity>/`, exactly one of them `status: active`. Check that
+versions are compatible and that the warehouse tables can hold them:
+
+```bash
+cdc contracts check
 ```
 
 ## Documents

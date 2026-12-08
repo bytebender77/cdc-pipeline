@@ -1,14 +1,18 @@
-"""Shared fixtures. Warehouse, registry and pipeline fixtures arrive with their phases."""
+"""Shared fixtures. Warehouse and pipeline fixtures arrive with their phases."""
 
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
 from cdc_pipeline.config import Settings, load_settings
+from cdc_pipeline.contracts import ContractRegistry, load_registry
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
@@ -22,6 +26,12 @@ def settings() -> Settings:
 @pytest.fixture
 def clock() -> Callable[[], datetime]:
     return lambda: datetime(2026, 12, 9, 10, 15, 0, tzinfo=UTC)
+
+
+@pytest.fixture(scope="session")
+def registry() -> ContractRegistry:
+    """The real contracts of the project."""
+    return load_registry(ROOT / "contracts")
 
 
 @pytest.fixture(autouse=True)

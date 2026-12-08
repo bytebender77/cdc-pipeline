@@ -1,0 +1,46 @@
+contract_version: 1
+entity: products
+status: active
+owner: data-platform
+description: Product catalogue from the shop OLTP database.
+source_table: public.products
+primary_key: product_id
+
+columns:
+  - name: product_id
+    type: integer
+    nullable: false
+    description: Source primary key.
+    checks:
+      - min: 1
+  - name: name
+    type: string
+    nullable: false
+    checks:
+      - max_length: 200
+  - name: category
+    type: string
+    nullable: false
+    checks:
+      - allowed_values: [electronics, books, home, toys, grocery]
+  - name: price
+    type: decimal
+    nullable: false
+    checks:
+      - min: 0.01
+      - max: 100000
+  - name: updated_at
+    type: timestamp
+    nullable: false
+    checks:
+      - not_in_future: {tolerance_seconds: 300}
+
+ignored_columns: []
+
+quality:
+  max_quarantine_rate: 0.05
+  max_delete_ratio: 0.5
+  min_events_for_ratio_checks: 20
+
+scd2:
+  tracked_columns: [name, category, price]

@@ -108,3 +108,18 @@ Every deviation from docs/INTERFACES.md or docs/DESIGN.md gets an entry before t
   `u` event, which five snapshot messages never reach. The default is unchanged.
 - **D-038 · 2026-12-09 · The e2e column check ignores `loyalty_points`.**
   `generate --scenario schema_drift` adds it for good, which would fail the Phase 2 test.
+- **D-039 · 2026-12-09 · The `Row` alias (`dict[str, Any]`, INTERFACES conventions) is defined in `types.py`.**
+- **D-040 · 2026-12-09 · Values a warehouse column cannot hold are rejected before staging.**
+  Integers outside 64 bits and decimals that are not finite or need more than `DECIMAL(18,2)` are
+  `TYPE_MISMATCH`; an out-of-range `source.lsn` or `source.ts_ms` is an `EnvelopeError`. Otherwise one
+  odd value would crash the whole batch at insert. Violation messages name the column and rule, not
+  the value (the quarantine row keeps the message).
+- **D-041 · 2026-12-09 · Loader and compatibility details where the design was silent.**
+  `owner`, `description` and `tracked_columns` must be non-empty; `max_length` is at least 1;
+  `allowed_values` must match the column type; every `*.yaml` in an entity folder must be `v<N>.yaml`.
+  "Check tightened" means a new check kind, a higher `min`, a lower `max`, `max_length` or tolerance,
+  a removed allowed value, or any new regex. All versions are compared, drafts included.
+- **D-042 · 2026-12-09 · `contracts/loader.py` exceeds the 250-line aim.**
+  Same reason as D-030: the INTERFACES file tree has one loader module.
+- **D-043 · 2026-12-09 · CI runs `cdc contracts check`, and `test_schema` compares `schema.py` with the DDL in INTERFACES.md.**
+  The document and the code cannot drift apart unnoticed.
