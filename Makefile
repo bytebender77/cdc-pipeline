@@ -51,9 +51,11 @@ up: check-env
 down: check-env
 	$(COMPOSE) down
 
-# Deletes the database and Kafka volumes: the next `make up` starts from nothing.
+# Deletes the database and Kafka volumes and the DuckDB file: the next `make up` starts from
+# nothing. They go together because a new database restarts its change numbers (LSNs).
 reset: check-env
 	$(COMPOSE) down -v
+	$(LOAD_ENV) db="$${DUCKDB_PATH:-data/warehouse.duckdb}"; rm -f "$$db" "$$db.wal"
 
 psql: check-env
 	$(COMPOSE) exec postgres psql -U $(PSQL_USER) -d shop $(ARGS)

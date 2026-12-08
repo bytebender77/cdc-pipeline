@@ -1,4 +1,4 @@
-"""Shared fixtures. Pipeline fixtures arrive with their phases."""
+"""Shared fixtures."""
 
 from __future__ import annotations
 
@@ -8,9 +8,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from fakes import FakeEventSource
 
 from cdc_pipeline.config import Settings, load_settings
 from cdc_pipeline.contracts import ContractRegistry, load_registry
+from cdc_pipeline.pipeline.steps import PipelineContext
 from cdc_pipeline.warehouse.duckdb_adapter import DuckDBWarehouse
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,6 +43,18 @@ def duckdb_wh() -> Iterator[DuckDBWarehouse]:
     with DuckDBWarehouse(":memory:") as warehouse:
         warehouse.create_tables()
         yield warehouse
+
+
+@pytest.fixture
+def ctx(
+    settings: Settings,
+    duckdb_wh: DuckDBWarehouse,
+    registry: ContractRegistry,
+    clock: Callable[[], datetime],
+) -> PipelineContext:
+    """A pipeline on an in-memory warehouse and an empty fake Kafka (3 topics x 2 partitions)."""
+    source = FakeEventSource({(topic, p): [] for topic in settings.topics for p in range(2)})
+    return PipelineContext(settings, duckdb_wh, registry, source, clock)
 
 
 @pytest.fixture(autouse=True)

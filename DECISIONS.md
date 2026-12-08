@@ -139,3 +139,20 @@ Every deviation from docs/INTERFACES.md or docs/DESIGN.md gets an entry before t
   Measured on the development Mac (1,000 and 5,000 rows into `raw_cdc_events` and `fact_orders`):
   about 800 to 1,700 rows per second. Multi-row `VALUES` was no faster (about 1,000). Revisit if the
   Phase 12 throughput figures need it. `cli.py` is also slightly over the 250-line aim.
+- **D-049 · 2026-12-09 · `make reset` also deletes the DuckDB file (resolves D-032).**
+  A new source database restarts its LSNs, so an old warehouse would skip new events as stale.
+  BigQuery tables are not touched.
+- **D-050 · 2026-12-09 · The Kafka source stops with an error rather than guessing.**
+  A configured topic that does not exist is a `KafkaIOError`, not an empty batch (which the freshness
+  monitor would count as success); an empty source table therefore needs a row before its first
+  snapshot. A committed offset above the high watermark is an `OffsetOutOfRangeError`, like one below
+  the low watermark. `read_range` checks the low watermark first, because `auto.offset.reset=earliest`
+  would skip lost events silently.
+- **D-051 · 2026-12-09 · `commit` warns only when a non-empty range was already committed.**
+  An idle partition is already at its end offset in every batch, which is not worth a warning.
+- **D-052 · 2026-12-09 · Small choices in the batch commands and landing.**
+  `cdc batch show` prints the JSON columns as nested JSON. `batch start`, `extract` and `commit` load
+  the contracts (the context requires them), so a broken contract stops them with exit 2. A message
+  that is not valid UTF-8 is landed with replacement characters instead of blocking the pipeline.
+- **D-053 · 2026-12-09 · `cli.py` and `kafka_io.py` exceed the 250-line aim.**
+  Same reason as D-030: the INTERFACES file tree has one module for each.

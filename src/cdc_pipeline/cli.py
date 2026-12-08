@@ -21,6 +21,7 @@ from typing import Any, get_args
 import psycopg
 
 from cdc_pipeline import __version__
+from cdc_pipeline.batch_ids import validate_batch_id
 from cdc_pipeline.config import Settings, load_settings
 from cdc_pipeline.connector import (
     ConnectClient,
@@ -33,7 +34,10 @@ from cdc_pipeline.contracts.loader import load_registry
 from cdc_pipeline.errors import CdcError, ConfigError, ConnectorError, exit_code_for
 from cdc_pipeline.generator.seed import seed_database
 from cdc_pipeline.generator.traffic import Scenario, TrafficConfig, run_traffic
+from cdc_pipeline.kafka_io import make_event_source
 from cdc_pipeline.logging_setup import configure_logging, get_logger
+from cdc_pipeline.pipeline.batch_store import JSON_COLUMNS, BatchStore
+from cdc_pipeline.pipeline.steps import PipelineContext, commit_offsets, extract, start_batch
 from cdc_pipeline.timeutil import isoformat_z
 from cdc_pipeline.warehouse.factory import make_warehouse
 
@@ -87,6 +91,46 @@ def _query(args: argparse.Namespace, settings: Settings) -> int:
     with make_warehouse(settings, read_only=True) as warehouse:
         for row in warehouse.query(sql):
             print(json.dumps(row, default=_json_value))
+    return 0
+
+
+@contextmanager
+def _pipeline(settings: Settings) -> Iterator[PipelineContext]:
+    """A warehouse and a Kafka source for one batch step."""
+    registry = load_registry(settings.contracts_dir)
+    with make_warehouse(settings) as warehouse:
+        source = make_event_source(settings)
+        try:
+            yield PipelineContext(settings, warehouse, registry, source)
+        finally:
+            source.close()
+
+
+def _batch_start(args: argparse.Namespace, settings: Settings) -> int:
+    with _pipeline(settings) as ctx:
+        print(start_batch(ctx, args.triggered_by).batch_id)
+    return 0
+
+
+def _batch_extract(args: argparse.Namespace, settings: Settings) -> int:
+    with _pipeline(settings) as ctx:
+        extract(ctx, args.batch_id)
+    return 0
+
+
+def _batch_commit(args: argparse.Namespace, settings: Settings) -> int:
+    with _pipeline(settings) as ctx:
+        commit_offsets(ctx, args.batch_id)
+    return 0
+
+
+def _batch_show(args: argparse.Namespace, settings: Settings) -> int:
+    with make_warehouse(settings, read_only=True) as warehouse:
+        row = BatchStore(warehouse).get(args.batch_id).to_row()
+    for column in JSON_COLUMNS:  # nested JSON reads better than JSON inside a string
+        if row[column] is not None:
+            row[column] = json.loads(row[column])
+    print(json.dumps(row, default=_json_value, indent=2))
     return 0
 
 
@@ -194,6 +238,22 @@ def _add_generator_commands(
     generate.set_defaults(handler=_generate)
 
 
+def _add_batch_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    batch = commands.add_parser("batch", help="run one step of a batch")
+    steps = batch.add_subparsers(dest="batch_command", required=True)
+    start = steps.add_parser("start", help="recover, plan offsets, print the new batch id")
+    start.add_argument("--triggered-by", default="cli")
+    start.set_defaults(handler=_batch_start)
+    for name, handler, text in (
+        ("extract", _batch_extract, "copy the planned events into raw_cdc_events"),
+        ("commit", _batch_commit, "commit the offsets of a published batch"),
+        ("show", _batch_show, "print the batch_metadata row"),
+    ):
+        step = steps.add_parser(name, help=text)
+        step.add_argument("--batch-id", required=True, type=validate_batch_id)
+        step.set_defaults(handler=handler)
+
+
 def _add_connector_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     connector = commands.add_parser("connector", help="manage the Debezium connector")
     actions = connector.add_subparsers(dest="connector_command", required=True)
@@ -227,6 +287,7 @@ def build_parser() -> argparse.ArgumentParser:
     query.add_argument("sql", metavar="SQL")
     query.set_defaults(handler=_query)
 
+    _add_batch_commands(commands)
     _add_connector_commands(commands)
     _add_generator_commands(commands)
     return parser

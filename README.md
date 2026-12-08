@@ -4,9 +4,10 @@ Change data capture from PostgreSQL (`customers`, `products`, `orders`) through 
 into a warehouse (DuckDB locally, BigQuery in production), loaded in bounded write-audit-publish
 batches, with SCD Type 2 history, versioned data contracts and quality gates.
 
-**Status:** Phase 5 of 12 built (source database and traffic generator; Debezium and Kafka; event
-parsing, data contracts and table definitions; the warehouse adapter on DuckDB). Changes reach Kafka
-and the warehouse tables can be created, but nothing loads them from Kafka yet.
+**Status:** Phase 6 of 12 built (source database and traffic generator; Debezium and Kafka; event
+parsing, data contracts and table definitions; the warehouse adapter on DuckDB; bounded extraction
+from Kafka with batch state). Events can be copied into `raw_cdc_events`, but are not validated or
+published yet.
 
 ## Quickstart
 
@@ -58,8 +59,8 @@ make generate ARGS="--duration 30 --bad-rate 0.1 --seed 7"
 
 Scenarios: `--scenario burst`, `mass_delete`, `schema_drift` or `orphans`. Rows written with a bad
 value are listed in `data/generator_manifest.jsonl`. `make psql` opens a SQL shell, `make down`
-stops the stack, `make reset` also deletes its data, and `make test-e2e` runs the tests that need
-the running stack.
+stops the stack, `make reset` also deletes its data (and the DuckDB file), and `make test-e2e` runs
+the tests that need the running stack.
 
 ## Change capture
 
@@ -84,7 +85,8 @@ with Ctrl+C:
 make consume TOPIC=cdc.public.orders MAX=100000
 ```
 
-`make reset` deletes the database and Kafka data together; register again afterwards.
+`make reset` deletes the database, Kafka and warehouse data together; register again
+afterwards.
 
 To run `cdc` directly, load the settings first:
 
@@ -116,6 +118,34 @@ cdc query "SELECT table_name FROM information_schema.tables ORDER BY 1"
 
 DuckDB lets only one process write to the file, and nobody else can open it meanwhile; `cdc` waits up
 to 30 seconds for the lock.
+
+## Batches
+
+With the stack up, seeded and registered, and the settings loaded as above, copy one bounded slice of
+Kafka into the warehouse. `batch start` plans the offsets and prints the batch id:
+
+```bash
+cdc init-warehouse
+```
+
+```bash
+ID=$(cdc batch start)
+```
+
+```bash
+cdc batch extract --batch-id $ID
+```
+
+```bash
+cdc query "SELECT kafka_topic, count(*) FROM raw_cdc_events GROUP BY 1"
+```
+
+```bash
+cdc batch show --batch-id $ID
+```
+
+Kafka offsets are committed only after a batch is published, which arrives in Phase 9. Until then the
+next `batch start` marks the unfinished batch `ABANDONED` and reads the same events again.
 
 ## Documents
 
