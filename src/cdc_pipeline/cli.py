@@ -31,21 +31,32 @@ from cdc_pipeline.connector import (
 )
 from cdc_pipeline.contracts.compat import CompatIssue, check_registry
 from cdc_pipeline.contracts.loader import load_registry
-from cdc_pipeline.errors import CdcError, ConfigError, ConnectorError, exit_code_for
+from cdc_pipeline.errors import (
+    BatchNotFoundError,
+    CdcError,
+    ConfigError,
+    ConnectorError,
+    exit_code_for,
+)
 from cdc_pipeline.generator.seed import seed_database
 from cdc_pipeline.generator.traffic import Scenario, TrafficConfig, run_traffic
 from cdc_pipeline.kafka_io import make_event_source
 from cdc_pipeline.logging_setup import configure_logging, get_logger
+from cdc_pipeline.marts import build_marts
 from cdc_pipeline.pipeline.batch_store import JSON_COLUMNS, BatchStore
 from cdc_pipeline.pipeline.steps import (
     PipelineContext,
+    audit,
     commit_offsets,
     extract,
+    publish,
+    run_batch,
     start_batch,
     validate,
 )
 from cdc_pipeline.quality.gates import apply_overrides
 from cdc_pipeline.timeutil import isoformat_z
+from cdc_pipeline.types import BatchStatus
 from cdc_pipeline.warehouse.factory import make_warehouse
 
 _log = get_logger(__name__)
@@ -129,6 +140,38 @@ def _batch_extract(args: argparse.Namespace, settings: Settings) -> int:
 def _batch_validate(args: argparse.Namespace, settings: Settings) -> int:
     with _pipeline(settings, kafka=False) as ctx:
         validate(ctx, args.batch_id, args.allow_gates)
+    return 0
+
+
+def _batch_audit(args: argparse.Namespace, settings: Settings) -> int:
+    with _pipeline(settings, kafka=False) as ctx:
+        audit(ctx, args.batch_id)
+    return 0
+
+
+def _batch_publish(args: argparse.Namespace, settings: Settings) -> int:
+    with _pipeline(settings, kafka=False) as ctx:
+        publish(ctx, args.batch_id)
+    return 0
+
+
+def _run_batch(args: argparse.Namespace, settings: Settings) -> int:
+    with _pipeline(settings) as ctx:
+        print(run_batch(ctx, args.triggered_by, args.allow_gates).batch_id)
+    return 0
+
+
+def _build_marts(args: argparse.Namespace, settings: Settings) -> int:
+    with _pipeline(settings, kafka=False) as ctx:
+        batch_id = args.batch_id
+        if batch_id is None:
+            committed = ctx.store.recent(1, [BatchStatus.COMMITTED])
+            if not committed:
+                raise BatchNotFoundError("no batch has been committed yet")
+            batch_id = committed[0].batch_id
+        else:
+            ctx.store.get(batch_id)  # must exist
+        print(build_marts(ctx.warehouse, ctx.now_fn(), batch_id))
     return 0
 
 
@@ -270,6 +313,8 @@ def _add_batch_commands(commands: argparse._SubParsersAction[argparse.ArgumentPa
     start.set_defaults(handler=_batch_start)
     for name, handler, text in (
         ("extract", _batch_extract, "copy the planned events into raw_cdc_events"),
+        ("audit", _batch_audit, "check the staged batch against the raw data and history"),
+        ("publish", _batch_publish, "apply the batch to the dimensions and facts"),
         ("commit", _batch_commit, "commit the offsets of a published batch"),
         ("show", _batch_show, "print the batch_metadata row"),
     ):
@@ -316,6 +361,13 @@ def build_parser() -> argparse.ArgumentParser:
     query.set_defaults(handler=_query)
 
     _add_batch_commands(commands)
+    run = commands.add_parser("run-batch", help="run every step of one batch in this process")
+    run.add_argument("--triggered-by", default="cli")
+    run.add_argument("--allow-gates", type=_gate_ids, default="", metavar="G8,G9")
+    run.set_defaults(handler=_run_batch)
+    marts = commands.add_parser("build-marts", help="rebuild the revenue mart")
+    marts.add_argument("--batch-id", type=validate_batch_id)
+    marts.set_defaults(handler=_build_marts)
     _add_connector_commands(commands)
     _add_generator_commands(commands)
     return parser

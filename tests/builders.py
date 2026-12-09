@@ -101,3 +101,36 @@ def make_stg_row(
     )
     assert set(row) == set(TABLES[STAGING_TABLES[entity]].column_names)  # type: ignore[index]
     return row
+
+
+_MESSAGE_DEFAULTS: dict[str, dict[str, Any]] = {
+    "customers": {
+        "name": "Asha Rao",
+        "email": "asha@example.com",
+        "city": "Pune",
+        "tier": "silver",
+    },
+    "products": {"name": "Widget", "category": "books", "price": "20.00"},
+    "orders": {"customer_id": 1, "product_id": 1, "quantity": 2, "status": "placed"},
+}
+
+
+def make_message(entity: str, op: str, key: int, lsn: int, ts: datetime, **values: Any) -> str:
+    """A Debezium value for `entity` as Kafka would hold it; `ts` is the commit time.
+
+    `updated_at` defaults to `ts`; pass a datetime or an ISO string to set it. For a snapshot
+    read that is what becomes the event time.
+    """
+    row: dict[str, Any] = {
+        _KEYS[entity]: key,
+        **_MESSAGE_DEFAULTS[entity],
+        "updated_at": ts,
+        **values,
+    }
+    row = {
+        name: value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        if isinstance(value, datetime)
+        else value
+        for name, value in row.items()
+    }
+    return make_envelope(entity, op, row, lsn=lsn, ts_ms=int(ts.timestamp() * 1000))

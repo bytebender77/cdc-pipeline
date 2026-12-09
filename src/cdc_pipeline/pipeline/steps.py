@@ -1,4 +1,4 @@
-"""The batch steps (DESIGN §12). Audit and publish arrive in Phase 9.
+"""The batch steps (DESIGN §12).
 
 Every step can be run again after a failure: it overwrites its own batch's rows, and an
 unexpected error leaves the status where it was.
@@ -23,24 +23,43 @@ from cdc_pipeline.contracts.validator import (
     validate_event,
 )
 from cdc_pipeline.envelope import entity_for_topic, normalise
-from cdc_pipeline.errors import ConfigError, EnvelopeError, GateBlockedError
+from cdc_pipeline.errors import (
+    ConfigError,
+    EnvelopeError,
+    GateBlockedError,
+    InvariantViolationError,
+)
 from cdc_pipeline.kafka_io import EventSource
 from cdc_pipeline.logging_setup import get_logger, log_context
+from cdc_pipeline.marts import build_marts
 from cdc_pipeline.pipeline.batch_store import BatchStore
 from cdc_pipeline.pipeline.state import IN_FLIGHT_STATUSES, require_status
+from cdc_pipeline.quality.audits import (
+    audit_orphan_orders,
+    audit_reconciliation,
+    audit_staging_uniqueness,
+    invariant_checks,
+    invariant_failures,
+)
 from cdc_pipeline.quality.gates import (
     apply_overrides,
     blocking_failures,
     gate_delete_ratio,
     gate_missing_columns,
     gate_quarantine_rate,
+    gate_source_lag,
     gate_unknown_columns,
+    gate_volume_spike,
 )
 from cdc_pipeline.timeutil import utc_now
+from cdc_pipeline.transform.facts import compute_fact_order_changes
+from cdc_pipeline.transform.scd2 import compute_scd2_changes, dim_spec_for
 from cdc_pipeline.types import (
     ENTITIES,
     BatchRecord,
     BatchStatus,
+    ChangeCounters,
+    ChangeSet,
     Entity,
     GateResult,
     RawEvent,
@@ -49,7 +68,14 @@ from cdc_pipeline.types import (
 )
 from cdc_pipeline.warehouse.base import WarehouseAdapter
 from cdc_pipeline.warehouse.schema import STAGING_TABLES
-from cdc_pipeline.warehouse.sql_templates import select_batch_rows
+from cdc_pipeline.warehouse.sql_templates import (
+    MARK_PUBLISHED,
+    RESOLVE_CUSTOMER_SK,
+    RESOLVE_PRODUCT_SK,
+    select_batch_rows,
+)
+
+_AUDIT_GATES = frozenset({"G10", "G11", "G12", "G13", "G14"})
 
 _log = get_logger(__name__)
 
@@ -288,6 +314,113 @@ def validate(
     return ctx.store.get(batch_id)
 
 
+def audit(ctx: PipelineContext, batch_id: str) -> BatchRecord:
+    """Check the staged batch against the raw data, the history and the clock."""
+    now = ctx.now_fn()
+    with _step(ctx, "audit", batch_id, now):
+        batch = ctx.store.get(batch_id)
+        require_status(batch, [BatchStatus.STAGED, BatchStatus.AUDITED])
+        recent = ctx.store.recent(10, [BatchStatus.COMMITTED])
+        history = [b.events_total for b in recent if b.events_total]
+        settings = ctx.settings
+        gates = [
+            audit_reconciliation(ctx.warehouse, batch),
+            audit_staging_uniqueness(ctx.warehouse, batch_id),
+            audit_orphan_orders(ctx.warehouse, batch_id),
+            gate_volume_spike(
+                batch.events_total or 0,
+                history,
+                settings.volume_spike_factor,
+                settings.volume_min_history,
+            ),
+            gate_source_lag(batch.max_source_ts, now, settings.source_lag_alert_minutes),
+        ]
+        failures = blocking_failures(gates)
+        kept = [g for g in batch.gate_results if g.gate_id not in _AUDIT_GATES]  # from validate
+        error = "; ".join(f"{g.gate_id} {g.name}: {g.message}" for g in failures)
+        ctx.store.update(
+            batch_id,
+            now=now,
+            status=BatchStatus.BLOCKED if failures else BatchStatus.AUDITED,
+            gate_results=[*kept, *gates],
+            error_message=error or None,
+        )
+        _alert_failed_gates(ctx, batch_id, gates)
+    if failures:
+        raise GateBlockedError(batch_id, failures)
+    return ctx.store.get(batch_id)
+
+
+def _compute_changes(
+    ctx: PipelineContext, batch_id: str, now: datetime
+) -> tuple[list[ChangeSet], ChangeCounters]:
+    """The SCD2 and fact changes of the batch, from staging and the current warehouse rows."""
+
+    def staged(entity: Entity) -> list[Row]:
+        return ctx.warehouse.query(
+            select_batch_rows(STAGING_TABLES[entity]), {"batch_id": batch_id}
+        )
+
+    change_sets: list[ChangeSet] = []
+    total = ChangeCounters()
+    dimensions: tuple[Entity, ...] = ("customers", "products")
+    for entity in dimensions:
+        spec = dim_spec_for(ctx.registry.active(entity))
+        rows = staged(entity)
+        keys = sorted({row[spec.natural_key] for row in rows})
+        current = ctx.warehouse.fetch_by_keys(spec.table, spec.natural_key, keys, current_only=True)
+        changes, counters = compute_scd2_changes(spec, rows, current, batch_id, now)
+        change_sets.append(changes)
+        total += counters
+    orders = staged("orders")
+    existing = ctx.warehouse.fetch_by_keys(
+        "fact_orders", "order_id", sorted({row["order_id"] for row in orders})
+    )
+    changes, counters = compute_fact_order_changes(orders, existing, batch_id, now)
+    return [*change_sets, changes], total + counters
+
+
+def publish(ctx: PipelineContext, batch_id: str) -> BatchRecord:
+    """Make the batch visible: all of it, or none, in one warehouse transaction."""
+    now = ctx.now_fn()
+    batch = ctx.store.get(batch_id)
+    require_status(batch, [BatchStatus.AUDITED, BatchStatus.PUBLISHED, BatchStatus.COMMITTED])
+    if batch.status is not BatchStatus.AUDITED:
+        return batch
+    failures: list[GateResult] = []
+    with _step(ctx, "publish", batch_id, now):
+        change_sets, counters = _compute_changes(ctx, batch_id, now)
+        params = {
+            "batch_id": batch_id,
+            "now": now,
+            "events_applied": counters.applied,
+            "events_noop": counters.noop,
+        }
+        try:
+            ctx.warehouse.publish(
+                change_sets,
+                [RESOLVE_CUSTOMER_SK, RESOLVE_PRODUCT_SK, MARK_PUBLISHED],
+                invariant_checks(),
+                params,
+            )
+        except InvariantViolationError as exc:
+            # The transaction was rolled back: the warehouse is as it was before.
+            failures = invariant_failures(exc.check_ids)
+            ctx.store.update(
+                batch_id,
+                now=now,
+                status=BatchStatus.BLOCKED,
+                gate_results=[*batch.gate_results, *failures],
+                error_message="; ".join(f"{g.gate_id} {g.name}: {g.message}" for g in failures),
+            )
+            _alert_failed_gates(ctx, batch_id, failures)
+        else:
+            _log.info("batch published", extra={"events_applied": counters.applied})
+    if failures:
+        raise GateBlockedError(batch_id, failures)
+    return ctx.store.get(batch_id)
+
+
 def commit_offsets(ctx: PipelineContext, batch_id: str) -> BatchRecord:
     now = ctx.now_fn()
     batch = ctx.store.get(batch_id)
@@ -296,4 +429,24 @@ def commit_offsets(ctx: PipelineContext, batch_id: str) -> BatchRecord:
         return batch
     with _step(ctx, "commit_offsets", batch_id, now):
         _commit(ctx, batch, now)
+    return ctx.store.get(batch_id)
+
+
+def run_batch(
+    ctx: PipelineContext, triggered_by: str = "cli", allowed_gates: frozenset[str] = frozenset()
+) -> BatchRecord:
+    """Every step in one process. Returns the EMPTY record when there is nothing to do."""
+    batch = start_batch(ctx, triggered_by)
+    if batch.status is BatchStatus.EMPTY:
+        return batch
+    batch_id = batch.batch_id
+    extract(ctx, batch_id)
+    validate(ctx, batch_id, allowed_gates)
+    audit(ctx, batch_id)
+    publish(ctx, batch_id)
+    commit_offsets(ctx, batch_id)
+    now = ctx.now_fn()
+    with _step(ctx, "build_marts", batch_id, now):
+        rows = build_marts(ctx.warehouse, now, batch_id)
+        _log.info("marts built", extra={"mart_rows": rows})
     return ctx.store.get(batch_id)

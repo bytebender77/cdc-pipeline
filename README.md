@@ -4,11 +4,11 @@ Change data capture from PostgreSQL (`customers`, `products`, `orders`) through 
 into a warehouse (DuckDB locally, BigQuery in production), loaded in bounded write-audit-publish
 batches, with SCD Type 2 history, versioned data contracts and quality gates.
 
-**Status:** Phase 8 of 12 built (source database and traffic generator; Debezium and Kafka; event
+**Status:** Phase 9 of 12 built (source database and traffic generator; Debezium and Kafka; event
 parsing, data contracts and table definitions; the warehouse adapter on DuckDB; bounded extraction
-from Kafka with batch state; validation into staging and quarantine with batch gates; the pure
-SCD2 and fact transforms). Batches can be checked, but nothing is published to the dimension and
-fact tables yet.
+from Kafka with batch state; validation, audits, the SCD2 and fact transforms, an atomic publish and
+the revenue mart). `cdc run-batch` now takes a batch from Kafka to the mart on DuckDB. Airflow, the
+monitors and BigQuery come in later phases.
 
 ## Quickstart
 

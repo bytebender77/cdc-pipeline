@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from cdc_pipeline.errors import ExtractTimeoutError, KafkaIOError, OffsetOutOfRangeError
 from cdc_pipeline.types import OffsetRange, PartitionLag, RawEvent
@@ -94,3 +94,19 @@ class FakeEventSource:
         if missing:
             raise KafkaIOError(f"topic(s) not found: {', '.join(sorted(missing))}")
         return sorted(key for key in self.partitions if key[0] in topics)
+
+
+class TickingClock:
+    """A `now_fn` that moves forward a little on every call, so batches have distinct times."""
+
+    def __init__(
+        self,
+        start: datetime = datetime(2026, 12, 9, 10, 15, 0, tzinfo=UTC),
+        step: timedelta = timedelta(seconds=1),
+    ) -> None:
+        self.now, self.step = start, step
+
+    def __call__(self) -> datetime:
+        current = self.now
+        self.now += self.step
+        return current

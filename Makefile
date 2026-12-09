@@ -15,7 +15,7 @@ KAFKA_BIN = /opt/kafka/bin
 MAX ?= 5
 
 .PHONY: venv install lint format typecheck test test-e2e check-env up down reset psql seed generate \
-	register topics consume
+	register topics consume run-batch
 
 venv:
 	$(if $(PY311),,$(error Python 3.11 not found. Install it, e.g. `uv python install 3.11`))
@@ -76,3 +76,6 @@ consume: check-env
 	$(if $(TOPIC),,$(error Usage: make consume TOPIC=cdc.public.customers))
 	$(COMPOSE) exec kafka $(KAFKA_BIN)/kafka-console-consumer.sh --bootstrap-server localhost:9092 \
 		--topic $(TOPIC) --from-beginning --max-messages $(MAX) $(ARGS)
+
+run-batch: check-env
+	$(LOAD_ENV) $(CDC) run-batch $(ARGS)

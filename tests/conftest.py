@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from fakes import FakeEventSource
+from fakes import FakeEventSource, TickingClock
 
 from cdc_pipeline.config import Settings, load_settings
 from cdc_pipeline.contracts import ContractRegistry, load_registry
@@ -55,6 +55,13 @@ def ctx(
     """A pipeline on an in-memory warehouse and an empty fake Kafka (3 topics x 2 partitions)."""
     source = FakeEventSource({(topic, p): [] for topic in settings.topics for p in range(2)})
     return PipelineContext(settings, duckdb_wh, registry, source, clock)
+
+
+@pytest.fixture
+def live_ctx(ctx: PipelineContext) -> PipelineContext:
+    """`ctx` with a clock that moves (from 12:00, after every event of the scenarios)."""
+    ctx.now_fn = TickingClock(start=datetime(2026, 12, 9, 12, 0, 0, tzinfo=UTC))
+    return ctx
 
 
 @pytest.fixture(autouse=True)

@@ -164,7 +164,8 @@ Every deviation from docs/INTERFACES.md or docs/DESIGN.md gets an entry before t
   Blocking failures are CRITICAL; alert-only and overridden ones are WARNING. A failed webhook logs
   only the error type, because the URL is a secret and some errors quote it.
 - **D-056 · 2026-12-09 · `pipeline/steps.py` exceeds the 250-line aim.**
-  Same reason as D-030: the INTERFACES file tree has one steps module.
+  Same reason as D-030: the INTERFACES file tree has one steps module. Phase 9 added `audit`,
+  `publish` and `run_batch`, which brought it to about 450 lines.
 - **D-057 · 2026-12-09 · What the transforms return, where the design was silent.**
   A `ChangeSet` holds only the rows that changed: for a dimension, each closed old version and each
   new version in its final state, key by key in ascending order; for the fact table, each changed
@@ -177,3 +178,23 @@ Every deviation from docs/INTERFACES.md or docs/DESIGN.md gets an entry before t
 - **D-059 · 2026-12-09 · `tests/builders.py` gained `make_stg_row`.**
   It builds a staging row as `validate` writes it (a delete carries only its key) and is used by the
   transform tests and by Phase 9.
+- **D-060 · 2026-12-09 · Audit gates are replaced, not appended, when `audit` runs again.**
+  `audit` keeps the gates `validate` recorded (G2 to G9) and swaps G10 to G14 for the new run, so a
+  repeated call leaves one result per gate.
+- **D-061 · 2026-12-09 · G11 also checks the batch's own arithmetic.**
+  Besides the three table counts of DESIGN §8.3 it fails when skipped + staged + quarantined is not
+  the events read, or when one of those counters is missing.
+- **D-062 · 2026-12-09 · A failed invariant is reported as a P-gate result.**
+  `invariant_failures` turns the failed check ids into BLOCK results (P0 to P3) whose message names
+  the check, for example `P1_customer`. They are stored with the batch and sent as CRITICAL alerts.
+- **D-063 · 2026-12-09 · `build_marts` with no `--batch-id` uses the latest COMMITTED batch.**
+  With none committed yet the CLI stops with exit code 4 instead of writing a mart labelled with an
+  invented batch.
+- **D-064 · 2026-12-09 · `tests/scenario.py` and a moving clock for multi-batch tests.**
+  `live_ctx` starts its clock at 12:00 on 2026-12-09 so scenario events (all earlier) pass the
+  `not_in_future` check. `target_tables` leaves out the mart's `built_at` and `batch_id` so two
+  rebuilds of the same data compare equal.
+- **D-065 · 2026-12-09 · A blocked batch is final, and the next run reads the same events.**
+  This is DESIGN §11 working as written. Seen live: a generator run with 3% bad rows made 2 of 20
+  product events invalid, G8 blocked every run until `--allow-gates G8`, and the override is stored
+  on the batch.
