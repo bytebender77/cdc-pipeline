@@ -156,3 +156,12 @@ Every deviation from docs/INTERFACES.md or docs/DESIGN.md gets an entry before t
   that is not valid UTF-8 is landed with replacement characters instead of blocking the pipeline.
 - **D-053 · 2026-12-09 · `cli.py` and `kafka_io.py` exceed the 250-line aim.**
   Same reason as D-030: the INTERFACES file tree has one module for each.
+- **D-054 · 2026-12-09 · Gate details where the design was silent.**
+  A ratio or lag exactly at its threshold passes. The schema gates count events, not columns.
+  Unreadable messages count toward their entity's quarantine rate. `--allow-gates` is checked before
+  any work is done, so a refused override changes nothing.
+- **D-055 · 2026-12-09 · One alert per failed gate, coded `<gate id>_<NAME>`.**
+  Blocking failures are CRITICAL; alert-only and overridden ones are WARNING. A failed webhook logs
+  only the error type, because the URL is a secret and some errors quote it.
+- **D-056 · 2026-12-09 · `pipeline/steps.py` exceeds the 250-line aim.**
+  Same reason as D-030: the INTERFACES file tree has one steps module.

@@ -1,4 +1,4 @@
-"""The batch steps (DESIGN §12). Validate, audit and publish arrive in later phases.
+"""The batch steps (DESIGN §12). Audit and publish arrive in Phase 9.
 
 Every step can be run again after a failure: it overwrites its own batch's rows, and an
 unexpected error leaves the status where it was.
@@ -12,17 +12,44 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 
+from cdc_pipeline.alerts import emit_alert
 from cdc_pipeline.batch_ids import new_batch_id
 from cdc_pipeline.config import Settings
 from cdc_pipeline.contracts.loader import ContractRegistry
-from cdc_pipeline.errors import ConfigError
+from cdc_pipeline.contracts.validator import (
+    envelope_quarantine_row,
+    to_quarantine_row,
+    to_staging_row,
+    validate_event,
+)
+from cdc_pipeline.envelope import entity_for_topic, normalise
+from cdc_pipeline.errors import ConfigError, EnvelopeError, GateBlockedError
 from cdc_pipeline.kafka_io import EventSource
 from cdc_pipeline.logging_setup import get_logger, log_context
 from cdc_pipeline.pipeline.batch_store import BatchStore
 from cdc_pipeline.pipeline.state import IN_FLIGHT_STATUSES, require_status
+from cdc_pipeline.quality.gates import (
+    apply_overrides,
+    blocking_failures,
+    gate_delete_ratio,
+    gate_missing_columns,
+    gate_quarantine_rate,
+    gate_unknown_columns,
+)
 from cdc_pipeline.timeutil import utc_now
-from cdc_pipeline.types import BatchRecord, BatchStatus
+from cdc_pipeline.types import (
+    ENTITIES,
+    BatchRecord,
+    BatchStatus,
+    Entity,
+    GateResult,
+    RawEvent,
+    Row,
+    ValidationResult,
+)
 from cdc_pipeline.warehouse.base import WarehouseAdapter
+from cdc_pipeline.warehouse.schema import STAGING_TABLES
+from cdc_pipeline.warehouse.sql_templates import select_batch_rows
 
 _log = get_logger(__name__)
 
@@ -146,6 +173,118 @@ def extract(ctx: PipelineContext, batch_id: str) -> BatchRecord:
         )
         ctx.store.update(batch_id, now=now, status=BatchStatus.EXTRACTED, events_total=len(events))
         _log.info("events extracted", extra={"events_total": len(events)})
+    return ctx.store.get(batch_id)
+
+
+@dataclass
+class _Checked:
+    """A batch's raw events after the contract checks."""
+
+    staged: dict[Entity, list[Row]]
+    quarantined: list[Row]
+    results: list[ValidationResult]  # every event that could be parsed
+    skipped: int = 0  # tombstones
+
+
+def _check_events(
+    ctx: PipelineContext, batch: BatchRecord, events: list[RawEvent], now: datetime
+) -> _Checked:
+    prefix = ctx.settings.kafka_topic_prefix
+    checked = _Checked({entity: [] for entity in ENTITIES}, [], [])
+    for raw in events:
+        try:
+            event = normalise(raw, prefix)
+        except EnvelopeError as exc:
+            try:
+                entity = entity_for_topic(raw.kafka_topic, prefix)
+            except EnvelopeError:
+                entity = None
+            checked.quarantined.append(envelope_quarantine_row(raw, entity, exc, now))
+            continue
+        if event is None:
+            checked.skipped += 1
+            continue
+        # The batch's start time, not "now", so that a retry gives the same answers.
+        result = validate_event(event, ctx.registry.active(event.entity), batch.started_at)
+        checked.results.append(result)
+        if result.ok:
+            checked.staged[event.entity].append(to_staging_row(result, batch.batch_id, now))
+        else:
+            checked.quarantined.append(to_quarantine_row(result, batch.batch_id, now))
+    return checked
+
+
+def _batch_gates(ctx: PipelineContext, checked: _Checked) -> list[GateResult]:
+    gates = [gate_unknown_columns(checked.results), gate_missing_columns(checked.results)]
+    for entity in ENTITIES:
+        quality = ctx.registry.active(entity).quality
+        staged = checked.staged[entity]
+        quarantined = sum(row["entity"] == entity for row in checked.quarantined)
+        deletes = sum(row["source_op"] == "d" for row in staged)
+        gates.append(gate_quarantine_rate(entity, len(staged), quarantined, quality))
+        gates.append(gate_delete_ratio(entity, deletes, len(staged), quality))
+    return gates
+
+
+def _alert_failed_gates(ctx: PipelineContext, batch_id: str, gates: list[GateResult]) -> None:
+    for gate in gates:
+        if not gate.passed:
+            emit_alert(
+                f"{gate.gate_id}_{gate.name.upper()}",
+                f"batch {batch_id}: {gate.message}",
+                severity="CRITICAL" if gate.action == "BLOCK" else "WARNING",
+                context={
+                    "batch_id": batch_id,
+                    "entity": gate.entity,
+                    "overridden": gate.overridden,
+                },
+                webhook_url=ctx.settings.alert_webhook_url,
+            )
+
+
+def validate(
+    ctx: PipelineContext, batch_id: str, allowed_gates: frozenset[str] = frozenset()
+) -> BatchRecord:
+    """Sort raw events into staging and quarantine, then judge the batch as a whole."""
+    apply_overrides([], allowed_gates)  # refuse a bad override before doing any work
+    now = ctx.now_fn()
+    with _step(ctx, "validate", batch_id, now):
+        batch = ctx.store.get(batch_id)
+        require_status(batch, [BatchStatus.EXTRACTED, BatchStatus.STAGED])
+        rows = ctx.warehouse.query(select_batch_rows("raw_cdc_events"), {"batch_id": batch_id})
+        checked = _check_events(ctx, batch, [RawEvent.from_row(row) for row in rows], now)
+        # Written even if the batch is then blocked, so that the cause can be inspected.
+        for entity, table in STAGING_TABLES.items():
+            ctx.warehouse.replace_batch_rows(table, batch_id, checked.staged[entity])
+        ctx.warehouse.replace_batch_rows("quarantine_events", batch_id, checked.quarantined)
+
+        gates = apply_overrides(_batch_gates(ctx, checked), allowed_gates)
+        failures = blocking_failures(gates)
+        staged = [row for entity_rows in checked.staged.values() for row in entity_rows]
+        error = "; ".join(f"{g.gate_id} {g.name}: {g.message}" for g in failures)
+        ctx.store.update(
+            batch_id,
+            now=now,
+            status=BatchStatus.BLOCKED if failures else BatchStatus.STAGED,
+            events_skipped=checked.skipped,
+            events_staged=len(staged),
+            events_quarantined=len(checked.quarantined),
+            max_source_ts=max((row["source_ts"] for row in staged), default=None),
+            contract_versions=ctx.registry.active_versions(),
+            gate_results=gates,
+            error_message=error or None,
+        )
+        _log.info(
+            "events validated",
+            extra={
+                "events_staged": len(staged),
+                "events_quarantined": len(checked.quarantined),
+                "events_skipped": checked.skipped,
+            },
+        )
+        _alert_failed_gates(ctx, batch_id, gates)
+    if failures:
+        raise GateBlockedError(batch_id, failures)
     return ctx.store.get(batch_id)
 
 

@@ -4,10 +4,10 @@ Change data capture from PostgreSQL (`customers`, `products`, `orders`) through 
 into a warehouse (DuckDB locally, BigQuery in production), loaded in bounded write-audit-publish
 batches, with SCD Type 2 history, versioned data contracts and quality gates.
 
-**Status:** Phase 6 of 12 built (source database and traffic generator; Debezium and Kafka; event
+**Status:** Phase 7 of 12 built (source database and traffic generator; Debezium and Kafka; event
 parsing, data contracts and table definitions; the warehouse adapter on DuckDB; bounded extraction
-from Kafka with batch state). Events can be copied into `raw_cdc_events`, but are not validated or
-published yet.
+from Kafka with batch state; validation into staging and quarantine with batch gates). Batches can be
+checked, but nothing is published to the dimension and fact tables yet.
 
 ## Quickstart
 
@@ -143,6 +143,23 @@ cdc query "SELECT kafka_topic, count(*) FROM raw_cdc_events GROUP BY 1"
 ```bash
 cdc batch show --batch-id $ID
 ```
+
+Then check the batch against the contracts. Good events go to `stg_*`, bad ones to
+`quarantine_events` with the rules they broke:
+
+```bash
+cdc batch validate --batch-id $ID
+```
+
+```bash
+cdc query "SELECT entity, violation_rules, count(*) FROM quarantine_events GROUP BY 1, 2 ORDER BY 1, 2"
+```
+
+A batch is **blocked** (exit 3, with an alert) if the source schema drifted, or if too much of one
+entity is quarantined (over 5%) or deleted (over 50%) in a batch with at least 20 of its events. Only
+the last two can be overridden, with `--allow-gates G8,G9`, and the override is recorded. A blocked
+batch is final; the next `batch start` reads the same events again. Set `ALERT_WEBHOOK_URL` to send
+alerts to a webhook as well as the log.
 
 Kafka offsets are committed only after a batch is published, which arrives in Phase 9. Until then the
 next `batch start` marks the unfinished batch `ABANDONED` and reads the same events again.

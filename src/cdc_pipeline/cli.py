@@ -37,7 +37,14 @@ from cdc_pipeline.generator.traffic import Scenario, TrafficConfig, run_traffic
 from cdc_pipeline.kafka_io import make_event_source
 from cdc_pipeline.logging_setup import configure_logging, get_logger
 from cdc_pipeline.pipeline.batch_store import JSON_COLUMNS, BatchStore
-from cdc_pipeline.pipeline.steps import PipelineContext, commit_offsets, extract, start_batch
+from cdc_pipeline.pipeline.steps import (
+    PipelineContext,
+    commit_offsets,
+    extract,
+    start_batch,
+    validate,
+)
+from cdc_pipeline.quality.gates import apply_overrides
 from cdc_pipeline.timeutil import isoformat_z
 from cdc_pipeline.warehouse.factory import make_warehouse
 
@@ -95,15 +102,16 @@ def _query(args: argparse.Namespace, settings: Settings) -> int:
 
 
 @contextmanager
-def _pipeline(settings: Settings) -> Iterator[PipelineContext]:
-    """A warehouse and a Kafka source for one batch step."""
+def _pipeline(settings: Settings, kafka: bool = True) -> Iterator[PipelineContext]:
+    """What one batch step needs; `kafka=False` for steps that only use the warehouse."""
     registry = load_registry(settings.contracts_dir)
     with make_warehouse(settings) as warehouse:
-        source = make_event_source(settings)
+        source = make_event_source(settings) if kafka else None
         try:
             yield PipelineContext(settings, warehouse, registry, source)
         finally:
-            source.close()
+            if source is not None:
+                source.close()
 
 
 def _batch_start(args: argparse.Namespace, settings: Settings) -> int:
@@ -115,6 +123,12 @@ def _batch_start(args: argparse.Namespace, settings: Settings) -> int:
 def _batch_extract(args: argparse.Namespace, settings: Settings) -> int:
     with _pipeline(settings) as ctx:
         extract(ctx, args.batch_id)
+    return 0
+
+
+def _batch_validate(args: argparse.Namespace, settings: Settings) -> int:
+    with _pipeline(settings, kafka=False) as ctx:
+        validate(ctx, args.batch_id, args.allow_gates)
     return 0
 
 
@@ -217,6 +231,16 @@ def _fraction(text: str) -> float:
     return value
 
 
+def _gate_ids(text: str) -> frozenset[str]:
+    """`G8,G9` from the command line; an empty string means no overrides."""
+    ids = frozenset(part.strip() for part in text.split(",") if part.strip())
+    try:
+        apply_overrides([], ids)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
+    return ids
+
+
 def _add_generator_commands(
     commands: argparse._SubParsersAction[argparse.ArgumentParser],
 ) -> None:
@@ -252,6 +276,10 @@ def _add_batch_commands(commands: argparse._SubParsersAction[argparse.ArgumentPa
         step = steps.add_parser(name, help=text)
         step.add_argument("--batch-id", required=True, type=validate_batch_id)
         step.set_defaults(handler=handler)
+    check = steps.add_parser("validate", help="check events against contracts and batch gates")
+    check.add_argument("--batch-id", required=True, type=validate_batch_id)
+    check.add_argument("--allow-gates", type=_gate_ids, default="", metavar="G8,G9")
+    check.set_defaults(handler=_batch_validate)
 
 
 def _add_connector_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
