@@ -5,9 +5,11 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
-from cdc_pipeline.types import RawEvent
+from cdc_pipeline.types import RawEvent, Row
+from cdc_pipeline.warehouse.schema import STAGING_TABLES, TABLES
 
 _EXTRACTED_AT = datetime(2026, 12, 9, 10, 15, 0, tzinfo=UTC)
 
@@ -53,3 +55,49 @@ def make_raw_event(
         message_value=value,
         extracted_at=_EXTRACTED_AT,
     )
+
+
+_STG_DEFAULTS: dict[str, dict[str, Any]] = {
+    "customers": {
+        "name": "Asha Rao",
+        "email": "asha@example.com",
+        "city": "Pune",
+        "tier": "silver",
+    },
+    "products": {"name": "Widget", "category": "books", "price": Decimal("20.00")},
+    "orders": {"customer_id": 1, "product_id": 1, "quantity": 2, "status": "placed"},
+}
+_KEYS = {"customers": "customer_id", "products": "product_id", "orders": "order_id"}
+
+
+def make_stg_row(
+    entity: str,
+    op: str,
+    key: int,
+    lsn: int,
+    event_ts: datetime,
+    offset: int = 0,
+    batch_id: str = "b_20261209T101500_3fa9c2",
+    **values: Any,
+) -> Row:
+    """A stg_<entity> row as validate writes it. A delete carries only its key."""
+    row: Row = dict.fromkeys(TABLES[STAGING_TABLES[entity]].column_names)  # type: ignore[index]
+    if op != "d":
+        row.update(_STG_DEFAULTS[entity], updated_at=event_ts)
+    row.update(values)
+    row.update(
+        {_KEYS[entity]: key},
+        batch_id=batch_id,
+        kafka_topic=f"cdc.public.{entity}",
+        kafka_partition=0,
+        kafka_offset=offset,
+        source_op=op,
+        source_lsn=lsn,
+        source_ts=event_ts,
+        event_ts=event_ts,
+        is_snapshot=op == "r",
+        contract_version=1,
+        staged_at=_EXTRACTED_AT,
+    )
+    assert set(row) == set(TABLES[STAGING_TABLES[entity]].column_names)  # type: ignore[index]
+    return row

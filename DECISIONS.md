@@ -165,3 +165,15 @@ Every deviation from docs/INTERFACES.md or docs/DESIGN.md gets an entry before t
   only the error type, because the URL is a secret and some errors quote it.
 - **D-056 · 2026-12-09 · `pipeline/steps.py` exceeds the 250-line aim.**
   Same reason as D-030: the INTERFACES file tree has one steps module.
+- **D-057 · 2026-12-09 · What the transforms return, where the design was silent.**
+  A `ChangeSet` holds only the rows that changed: for a dimension, each closed old version and each
+  new version in its final state, key by key in ascending order; for the fact table, each changed
+  order. A key whose events were all stale or no-change contributes no rows. A `no_change` does not
+  move the current version's `source_lsn`, as in the DESIGN §9.3 example, so replaying such an event
+  is a no-change again.
+- **D-058 · 2026-12-09 · `canonical_value` refuses types it was not written for.**
+  A float or a date raises `TypeError` instead of being hashed some arbitrary way, so a future
+  column type cannot quietly change what counts as a change.
+- **D-059 · 2026-12-09 · `tests/builders.py` gained `make_stg_row`.**
+  It builds a staging row as `validate` writes it (a delete carries only its key) and is used by the
+  transform tests and by Phase 9.
