@@ -4,11 +4,12 @@ Change data capture from PostgreSQL (`customers`, `products`, `orders`) through 
 into a warehouse (DuckDB locally, BigQuery in production), loaded in bounded write-audit-publish
 batches, with SCD Type 2 history, versioned data contracts and quality gates.
 
-**Status:** Phase 10 of 12 built (source database and traffic generator; Debezium and Kafka; event
+**Status:** Phase 11 of 12 built (source database and traffic generator; Debezium and Kafka; event
 parsing, data contracts and table definitions; the warehouse adapter on DuckDB; bounded extraction
 from Kafka with batch state; validation, audits, the SCD2 and fact transforms, an atomic publish and
-the revenue mart; Airflow runs a batch every 5 minutes, with monitoring and housekeeping). BigQuery,
-the metrics and reconcile tools, and the final documents come in later phases.
+the revenue mart; Airflow runs a batch every 5 minutes, with monitoring and housekeeping; a BigQuery
+adapter that is unit-tested but not yet run against a real project). The metrics and reconcile tools
+and the final documents come in the last phase.
 
 ## Quickstart
 
@@ -119,6 +120,10 @@ cdc query "SELECT table_name FROM information_schema.tables ORDER BY 1"
 
 DuckDB lets only one process write to the file, and nobody else can open it meanwhile; `cdc` waits up
 to 30 seconds for the lock.
+
+For BigQuery set `WAREHOUSE_BACKEND=bigquery`, `BQ_PROJECT` and a service-account key, as described in
+[docs/RUNBOOK.md](docs/RUNBOOK.md#bigquery-setup). Rows are loaded with batch load jobs (never streaming
+inserts) and each publish is one multi-statement transaction, so the same atomic publish holds there.
 
 ## Batches
 

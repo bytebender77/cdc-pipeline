@@ -15,7 +15,7 @@ import pytest
 
 from cdc_pipeline.cli import main
 from cdc_pipeline.config import load_settings
-from cdc_pipeline.errors import ConfigError, WarehouseError, WarehouseLockedError
+from cdc_pipeline.errors import WarehouseError, WarehouseLockedError
 from cdc_pipeline.warehouse.duckdb_adapter import DuckDBWarehouse
 from cdc_pipeline.warehouse.factory import make_warehouse
 from cdc_pipeline.warehouse.schema import TABLES
@@ -139,8 +139,6 @@ def test_factory(tmp_path: Path) -> None:
     settings = load_settings({"DUCKDB_PATH": str(tmp_path / "w.duckdb")})
     with make_warehouse(settings) as warehouse:
         assert warehouse.backend == "duckdb"
-    with pytest.raises(ConfigError, match="Phase 11"):
-        make_warehouse(load_settings({"WAREHOUSE_BACKEND": "bigquery", "BQ_PROJECT": "p"}))
 
 
 def test_cli_init_and_query(

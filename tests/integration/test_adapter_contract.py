@@ -1,10 +1,14 @@
-"""Behaviour every warehouse backend must have. Phase 11 adds BigQuery to the fixture.
+"""Behaviour every warehouse backend must have.
 
 Only the adapter interface and templates are used here, so the same tests fit both backends.
+The `bigquery` runs are opt-in (marker `bigquery`, RUN_BQ_TESTS=1, BQ_PROJECT) and create and
+delete a dataset `cdc_test_<random6>`.
 """
 
 from __future__ import annotations
 
+import os
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta, timezone
 from decimal import Decimal
@@ -30,11 +34,43 @@ _DEFAULTS: dict[LogicalType, Any] = {
 }
 
 
-@pytest.fixture(params=["duckdb"])
-def warehouse(request: pytest.FixtureRequest) -> Iterator[WarehouseAdapter]:
-    with DuckDBWarehouse(":memory:") as adapter:
+def _bigquery_settings() -> tuple[str, str]:
+    """Live BigQuery tests are opt-in: RUN_BQ_TESTS=1 and a project to run them in."""
+    project = os.environ.get("BQ_PROJECT")
+    if os.environ.get("RUN_BQ_TESTS") != "1" or not project:
+        pytest.skip("set RUN_BQ_TESTS=1 and BQ_PROJECT to run against BigQuery")
+    return project, os.environ.get("BQ_LOCATION", "US")
+
+
+@pytest.fixture(scope="module")
+def bigquery_warehouse() -> Iterator[WarehouseAdapter]:
+    """One scratch dataset for the module (tables are emptied between tests), deleted afterwards."""
+    from cdc_pipeline.warehouse.bigquery_adapter import BigQueryWarehouse
+
+    project, location = _bigquery_settings()
+    dataset = f"cdc_test_{uuid.uuid4().hex[:6]}"
+    adapter = BigQueryWarehouse(project, dataset, location)
+    try:
         adapter.create_tables()
         yield adapter
+    finally:
+        adapter._client.delete_dataset(dataset, delete_contents=True, not_found_ok=True)
+        adapter.close()
+
+
+@pytest.fixture(
+    params=["duckdb", pytest.param("bigquery", marks=pytest.mark.bigquery)],
+)
+def warehouse(request: pytest.FixtureRequest) -> Iterator[WarehouseAdapter]:
+    if request.param == "bigquery":
+        adapter: WarehouseAdapter = request.getfixturevalue("bigquery_warehouse")
+        for name in TABLES:
+            adapter.execute(f"TRUNCATE TABLE {{{name}}}")
+        yield adapter
+        return
+    with DuckDBWarehouse(":memory:") as duckdb_adapter:
+        duckdb_adapter.create_tables()
+        yield duckdb_adapter
 
 
 def make_row(table: str, **values: Any) -> Row:

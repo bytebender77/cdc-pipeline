@@ -234,3 +234,42 @@ Every deviation from docs/INTERFACES.md or docs/DESIGN.md gets an entry before t
   G9, a re-run committed 753 mass-delete events (738 of 746 order events were deletes); before that,
   the same events had turned `validate` red.
 
+## Phase 11 — BigQuery adapter
+
+- **D-074 · 2026-12-09 · The live BigQuery checks have NOT been run.**
+  No Google Cloud project or credentials were available while building Phase 11. What is verified:
+  the unit tests with a mocked `bigquery.Client` (what is sent, the golden publish script, error
+  mapping), lint, types, and mutation checks of those tests. What is not: `test_adapter_contract[bigquery]`
+  (opt-in, `RUN_BQ_TESTS=1`), `cdc init-warehouse` and `cdc run-batch` on BigQuery, and bytes billed. The
+  golden script was generated from the code and read by hand against DESIGN §13.3, which is a check of
+  its shape, not of BigQuery accepting it. Record the live outcome here when it has been run.
+- **D-075 · 2026-12-09 · Errors are raised after a script ran, not by inspecting job state.**
+  `publish` runs one script job and waits. Any exception whose text holds `INVARIANT_FAILED:<id>` becomes
+  `InvariantViolationError` (ids deduplicated, in order of appearance, because BigQuery can repeat the
+  message in the error and in the job details); anything else becomes `WarehouseError("publish rolled
+  back: ...")` with the original as `__cause__`. Failures before the script (a bad row, a failed load)
+  are `WarehouseError("publish failed before the transaction: ...")` and nothing has changed in the
+  target tables.
+- **D-076 · 2026-12-09 · Change tables are named after `params["batch_id"]`; without one, a random suffix.**
+  INTERFACES §6.2 names them `_chg_<table>_<batch_id>`, but `publish` has no batch parameter, only `params`.
+  The real pipeline always passes `batch_id`; the contract tests sometimes pass `{}`, so the adapter falls
+  back to 12 random hex characters. A `batch_id` that is not letters, digits and `_` is rejected with
+  `ValueError`, because it ends up in a table name.
+- **D-077 · 2026-12-09 · An empty change set becomes an empty table, not a skipped statement.**
+  A load job needs at least one row, so for no rows the adapter creates the table empty with the explicit
+  schema. This keeps the script the same shape for every publish, and replace mode still empties the
+  target (`DELETE ... WHERE TRUE`) when the change set is empty. Each change table gets an `expires` of
+  one day right after it is loaded, as INTERFACES §6.2 asks, and is dropped after the publish, also when
+  the publish fails.
+- **D-078 · 2026-12-09 · `replace_table` is one transaction script, like `publish`.**
+  `DELETE ... WHERE TRUE` and `INSERT ... <select>` inside `BEGIN TRANSACTION`, rolled back on error, then a
+  `COUNT(*)` for the row count (a script job reports no affected-row count of its own).
+- **D-079 · 2026-12-09 · The BigQuery client is imported only when the backend is bigquery.**
+  `make_warehouse` imports the adapter inside the bigquery branch, so a DuckDB-only run (and every Airflow
+  task that never touches BigQuery) does not pay for importing the Google client.
+- **D-080 · 2026-12-09 · The live contract tests share one dataset per module and empty it between tests.**
+  Creating 11 tables takes seconds and costs API calls, so the `bigquery` fixture creates
+  `cdc_test_<random6>` once, runs `TRUNCATE TABLE` on every table before each test, and deletes the
+  dataset at the end. Tests therefore do not run in parallel against it.
+- **D-081 · 2026-12-09 · `credentials/.gitkeep` created.**
+  `.gitignore` already ignored `credentials/*` except `.gitkeep`, but the folder did not exist.
