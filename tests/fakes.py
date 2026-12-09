@@ -160,3 +160,18 @@ class StubConnect(ConnectClient):
         if isinstance(self.reply, Exception):
             raise self.reply
         return self.reply
+
+
+class FakeSourceDb:
+    """A source database holding rows as tuples in the order reconcile selects them."""
+
+    def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+        self.rows = rows
+        self.queries: list[object] = []
+
+    def execute(self, query: object) -> FakeSourceDb:
+        self.queries.append(query)
+        return self
+
+    def fetchall(self) -> list[tuple[Any, ...]]:
+        return self.rows

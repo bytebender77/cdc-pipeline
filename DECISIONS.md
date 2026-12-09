@@ -273,3 +273,68 @@ Every deviation from docs/INTERFACES.md or docs/DESIGN.md gets an entry before t
   dataset at the end. Tests therefore do not run in parallel against it.
 - **D-081 · 2026-12-09 · `credentials/.gitkeep` created.**
   `.gitignore` already ignored `credentials/*` except `.gitkeep`, but the folder did not exist.
+
+## Phase 12 — Rebuild, metrics, reconcile, chaos, final documents
+
+- **D-082 · 2026-12-09 · Rebuild reuses `steps._check_events` instead of copying it.**
+  The replay must sort raw events exactly as `validate` did, so it imports the private helper
+  (`_check_events`) from `pipeline/steps.py` rather than duplicating the loop or renaming it in a
+  finished phase. If it ever gets a second caller, make it public in `steps.py`.
+- **D-083 · 2026-12-09 · Percentiles are linear interpolation, computed exactly.**
+  `percentile(values, p)` interpolates between ranks (so p50 is the usual median, the mean of the two
+  middle values for an even count) using `Fraction`, so that p95 of 1..100 is 95.05 and not
+  95.05000000000001. DESIGN §17 does not name a method.
+- **D-084 · 2026-12-09 · Metrics count COMMITTED batches only; the status table counts all.**
+  Events, quarantine rate, throughput and step durations come from COMMITTED batches that *started* in
+  the window; `batches_by_status` counts every batch that started in it. Latency is
+  `committed_at - source_ts` of staged, non-snapshot events of those batches, so it covers only what
+  has not been purged from staging, and a snapshot read (whose source time is when the row was
+  last changed, possibly long ago) is left out. Sustained events/s divides by the window length, not
+  by the span of the data.
+- **D-085 · 2026-12-09 · Reconcile excuses a key when its newest quarantined event is newer than the warehouse's.**
+  For each key the warehouse's newest LSN is the maximum over all versions of the key (deleted ones
+  included; `fact_orders` has one row); a key with no row in the warehouse counts as LSN -1, so a
+  quarantined insert is excused. An event quarantined with an *equal or lower* LSN excuses nothing:
+  it was already applied or superseded. Quarantine rows without an entity, key or LSN (envelope
+  errors) cannot excuse anything. `excluded_pending_quarantine` counts the excused keys that appear
+  on either side, not every excused key.
+- **D-086 · 2026-12-09 · Reconcile compares current, not deleted rows, on tracked columns only.**
+  Warehouse side: `is_current AND NOT is_deleted` for dimensions, `NOT is_deleted` for the fact.
+  Source rows are selected by the contract's column names and typed so that they hash like staged
+  values (prices to two decimals, timestamps to UTC). The source `SELECT` is built with
+  `psycopg.sql.Identifier` from the contract's `source_table`.
+- **D-087 · 2026-12-09 · Rebuild refuses on PUBLISHED as well, skips P0, and marks the mart with the last batch.**
+  `IN_FLIGHT_STATUSES` does not include PUBLISHED, but a published batch is about to have its offsets
+  committed by recovery, so rebuilding under it would race. The publish uses the checks P1 to P3 (P0
+  marks a batch, and there is none to mark). `build_marts` gets the id of the newest committed batch.
+  With no committed batch it does nothing and returns zero counters. `loaded_at` of replayed rows is
+  the batch's `published_at`, which equals the `now` of its publish.
+- **D-088 · 2026-12-09 · `cdc rebuild-history` without `--yes` is a configuration error (exit 2).**
+  The flag is `store_true` and the handler raises `ConfigError`, so the message says what to do.
+  `cdc reconcile` exits 3 on any difference, like a blocked gate (INTERFACES §2).
+- **D-089 · 2026-12-09 · `tests/e2e_support.py`, and `FakeSourceDb` in `tests/fakes.py`.**
+  Shared helpers for the two e2e files, and a fake source database (`execute(...).fetchall()`) for the
+  reconcile tests.
+- **D-090 · 2026-12-09 · The chaos tests drive the batches by hand with the DAG paused.**
+  Scheduler runs would race the injected faults. Scenario (c) kills the Airflow container a fixed
+  delay (`E2E_KILL_DELAY_SECONDS`, default 2 s) after starting `publish` in it, so *where* the kill lands
+  is a race; the test accepts AUDITED, PUBLISHED or COMMITTED and prints which one it saw, and the
+  end state must be the same either way.
+- **D-091 · 2026-12-09 · The full-pipeline test compares quarantined keys, not quarantined counts.**
+  The plan says the quarantine count equals the manifest's bad-row count. It does not, and cannot:
+  a row written with a bad value stays bad in the source, so every later update of it carries the bad
+  value and is quarantined too (seen live: 10 quarantined product events from 3 bad products). The test
+  therefore checks that the set of (entity, key) pairs in `quarantine_events` equals the set in the
+  manifest. For the same reason the traffic uses `--bad-rate 0.01`: at 0.02 on a small seed, one bad
+  product updated several times pushed a batch over the 5 % quarantine gate (G8) and the pipeline
+  stopped the line, as designed. The test also unpauses `cdc_load` (DAGs start paused) and restores
+  its previous state afterwards.
+
+- **D-092 · 2026-12-09 · The full-pipeline test overrides G8 for its own run.**
+  Even at `--bad-rate 0.01` with 200/50/500 seed rows, a 5-minute run quarantined 7 of 127 product
+  events in one batch (a few bad products, each updated again with its bad value still in it), so G8
+  blocked the batch and, because a blocked batch is final and its successors re-read the same
+  offsets, every later run. Lowering the rate until nothing blocks would make the test depend on luck.
+  The test sets the Airflow Variable `cdc_allow_gates=G8` (the documented override, D-073) and
+  restores the previous value at the end. It still proves the gate fired: the BLOCKED batches stay in
+  `batch_metadata`.

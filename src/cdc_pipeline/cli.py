@@ -1,7 +1,4 @@
-"""The `cdc` command. Logs go to stderr as JSON; stdout carries only results.
-
-Later phases add their subcommands to `build_parser`.
-"""
+"""The `cdc` command. Logs go to stderr as JSON; stdout carries only results."""
 
 from __future__ import annotations
 
@@ -14,7 +11,7 @@ import sys
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, get_args
 
@@ -44,6 +41,7 @@ from cdc_pipeline.housekeeping import purge_staging
 from cdc_pipeline.kafka_io import make_event_source
 from cdc_pipeline.logging_setup import configure_logging, get_logger
 from cdc_pipeline.marts import build_marts
+from cdc_pipeline.metrics import compute_metrics, format_report
 from cdc_pipeline.monitor import alert_failures, query_slot_lag_bytes, run_monitor
 from cdc_pipeline.pipeline.batch_store import JSON_COLUMNS, BatchStore
 from cdc_pipeline.pipeline.steps import (
@@ -57,8 +55,10 @@ from cdc_pipeline.pipeline.steps import (
     validate,
 )
 from cdc_pipeline.quality.gates import apply_overrides
-from cdc_pipeline.timeutil import isoformat_z, utc_now
-from cdc_pipeline.types import BatchStatus
+from cdc_pipeline.rebuild import rebuild_history
+from cdc_pipeline.reconcile import reconcile_entity
+from cdc_pipeline.timeutil import isoformat_z, parse_iso_utc, utc_now
+from cdc_pipeline.types import ENTITIES, BatchStatus
 from cdc_pipeline.warehouse.factory import make_warehouse
 
 _log = get_logger(__name__)
@@ -198,6 +198,36 @@ def _housekeeping(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+def _metrics(args: argparse.Namespace, settings: Settings) -> int:
+    now = utc_now()
+    with make_warehouse(settings, read_only=True) as warehouse:
+        report = compute_metrics(
+            warehouse, now - timedelta(hours=args.since_hours), now, args.fault_cleared_at
+        )
+    print(format_report(report, args.format))
+    return 0
+
+
+def _reconcile(args: argparse.Namespace, settings: Settings) -> int:
+    registry = load_registry(settings.contracts_dir)
+    entities = [args.entity] if args.entity else list(ENTITIES)
+    results = []
+    with _source_connection(settings) as conn, make_warehouse(settings, read_only=True) as wh:
+        for entity in entities:
+            results.append(reconcile_entity(conn, wh, registry, entity))
+    for result in results:
+        print(json.dumps(result.to_dict()))
+    return 0 if all(r.ok for r in results) else 3
+
+
+def _rebuild_history(args: argparse.Namespace, settings: Settings) -> int:
+    if not args.yes:
+        raise ConfigError("rebuild-history replaces the dimensions and the fact: pass --yes")
+    with _pipeline(settings, kafka=False) as ctx:
+        print(json.dumps(rebuild_history(ctx).to_dict()))
+    return 0
+
+
 def _batch_commit(args: argparse.Namespace, settings: Settings) -> int:
     with _pipeline(settings) as ctx:
         commit_offsets(ctx, args.batch_id)
@@ -297,6 +327,22 @@ def _fraction(text: str) -> float:
     return value
 
 
+def _hours(text: str) -> float:
+    value = float(text)
+    if not (math.isfinite(value) and value > 0):
+        raise argparse.ArgumentTypeError("must be more than 0")
+    return value
+
+
+def _timestamp(text: str) -> datetime:
+    try:
+        return parse_iso_utc(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not an ISO 8601 time with an offset, e.g. 2026-12-09T10:00:00Z"
+        ) from exc
+
+
 def _gate_ids(text: str) -> frozenset[str]:
     """`G8,G9` from the command line; an empty string means no overrides."""
     ids = frozenset(part.strip() for part in text.split(",") if part.strip())
@@ -361,6 +407,24 @@ def _add_connector_commands(commands: argparse._SubParsersAction[argparse.Argume
         actions.add_parser(name, help=text).set_defaults(handler=handler)
 
 
+def _add_ops_commands(commands: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    metrics = commands.add_parser("metrics", help="latency, throughput and quarantine rate")
+    metrics.add_argument("--since-hours", type=_hours, default=24.0)
+    metrics.add_argument("--fault-cleared-at", type=_timestamp, metavar="ISO8601")
+    metrics.add_argument("--format", choices=("text", "markdown", "json"), default="text")
+    metrics.set_defaults(handler=_metrics)
+    reconcile = commands.add_parser(
+        "reconcile", help="compare the source database with the warehouse"
+    )
+    reconcile.add_argument("--entity", choices=ENTITIES)
+    reconcile.set_defaults(handler=_reconcile)
+    rebuild = commands.add_parser(
+        "rebuild-history", help="rebuild dimensions and fact from raw events"
+    )
+    rebuild.add_argument("--yes", action="store_true", help="confirm that the tables are replaced")
+    rebuild.set_defaults(handler=_rebuild_history)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="cdc", description="cdc-pipeline command line")
     parser.add_argument("--version", action="version", version=__version__)
@@ -396,6 +460,7 @@ def build_parser() -> argparse.ArgumentParser:
     marts = commands.add_parser("build-marts", help="rebuild the revenue mart")
     marts.add_argument("--batch-id", type=validate_batch_id)
     marts.set_defaults(handler=_build_marts)
+    _add_ops_commands(commands)
     _add_connector_commands(commands)
     _add_generator_commands(commands)
     return parser

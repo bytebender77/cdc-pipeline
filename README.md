@@ -4,12 +4,39 @@ Change data capture from PostgreSQL (`customers`, `products`, `orders`) through 
 into a warehouse (DuckDB locally, BigQuery in production), loaded in bounded write-audit-publish
 batches, with SCD Type 2 history, versioned data contracts and quality gates.
 
-**Status:** Phase 11 of 12 built (source database and traffic generator; Debezium and Kafka; event
-parsing, data contracts and table definitions; the warehouse adapter on DuckDB; bounded extraction
-from Kafka with batch state; validation, audits, the SCD2 and fact transforms, an atomic publish and
-the revenue mart; Airflow runs a batch every 5 minutes, with monitoring and housekeeping; a BigQuery
-adapter that is unit-tested but not yet run against a real project). The metrics and reconcile tools
-and the final documents come in the last phase.
+## How it works in five minutes
+
+```
+PostgreSQL --WAL--> Debezium --> Kafka --> Airflow (every 5 min) --> warehouse
+ (customers,         (Kafka        (one topic       start_batch -> extract -> validate -> audit
+  products,           Connect)      per table)      -> publish -> commit offsets -> marts
+  orders)                                           DuckDB locally, BigQuery in production
+```
+
+- **Capture.** Debezium reads the Postgres write-ahead log and writes one Kafka message per row
+  change, including deletes.
+- **Bounded batches.** Every 5 minutes the loader plans a fixed range of Kafka offsets and copies it
+  into `raw_cdc_events`. Offsets are committed to Kafka only after the batch is published, so a
+  crash at any step is repeated, never lost.
+- **Write, audit, publish.** Events are checked against versioned YAML **data contracts**; bad ones
+  go to `quarantine_events` with the rule they broke, good ones to staging. **Quality gates** block a
+  whole batch when something looks wrong (schema drift, too much quarantine, a mass delete,
+  numbers that do not add up). Only then are the dimensions and the fact changed, in **one
+  transaction** that also checks invariants (one current version per key, no overlapping history)
+  and rolls back if any fails.
+- **History.** Customers and products are **SCD Type 2**: every change is a new version with
+  `valid_from` and `valid_to`. Orders point at the customer and product version that was valid when
+  they were placed. Events carry the source's log position (LSN), so a duplicate or re-sent event
+  can never rewrite history.
+- **Proof.** `cdc reconcile` compares the source database with the warehouse, `cdc rebuild-history`
+  rebuilds everything from the raw events, and `cdc metrics` reports latency, throughput and
+  quarantine rate from the pipeline's own records. [docs/RESULTS.md](docs/RESULTS.md) holds the
+  measured numbers (and says what has not been measured).
+
+**Status:** all 12 phases are built. Run once on one laptop: a 5-minute traffic run with
+reconcile, the four failure scenarios, and a rebuild (numbers in docs/RESULTS.md). Not done by
+anyone yet: a run against a real BigQuery project (the adapter is unit-tested only, see D-074) and the
+scheduled-DAG recovery times.
 
 ## Quickstart
 
@@ -213,10 +240,43 @@ follows it). All tasks share the pool `warehouse_pool`, which has one slot, beca
 one process write; do not run `cdc` on the host against the same file while the DAGs are unpaused.
 The warehouse file the DAGs use is `./data/warehouse.duckdb`.
 
+## Check, replay and measure
+
+With the stack up and the DAGs paused (DuckDB allows one writer), after some traffic and batches:
+
+```bash
+cdc reconcile
+```
+
+One JSON line per entity: source rows, warehouse rows, and any `missing_in_warehouse`,
+`extra_in_warehouse` or `mismatched` keys (first 20). Exit 3 on any difference. Keys whose newest
+change was quarantined and not yet fixed are skipped and counted, not reported as errors.
+
+```bash
+cdc metrics --since-hours 2 --format markdown
+```
+
+End-to-end latency (p50, p95, max), batch and sustained throughput, quarantine rate and step
+durations, computed from `batch_metadata` and the staging tables. After a failure, add
+`--fault-cleared-at <ISO time>` for the recovery time.
+
+```bash
+cdc rebuild-history --yes
+```
+
+Rebuilds both dimensions, the fact and the mart from the raw events of every committed batch
+(refuses while a batch is in flight). With unchanged contracts the result equals the incremental
+tables; a test checks that on five batches with deletes, a late customer and a re-sent event.
+
+The failure procedures (stop Kafka, stop Connect, kill Airflow, fail the offset commit) are in
+[docs/RUNBOOK.md](docs/RUNBOOK.md) and scripted in `tests/e2e/test_chaos.py` (`make test-e2e`).
+
 ## Documents
 
 - [CONTEXT.md](CONTEXT.md): read first
 - [docs/DESIGN.md](docs/DESIGN.md): architecture and reasoning
 - [docs/INTERFACES.md](docs/INTERFACES.md): exact names, signatures, table DDL, environment variables
 - [docs/BUILD_PLAN.md](docs/BUILD_PLAN.md): the 12 build phases
+- [docs/RUNBOOK.md](docs/RUNBOOK.md): start/stop, procedures, chaos tests, BigQuery setup
+- [docs/RESULTS.md](docs/RESULTS.md): measurements, with the command and date of each
 - [DECISIONS.md](DECISIONS.md): decision log
