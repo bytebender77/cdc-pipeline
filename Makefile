@@ -8,14 +8,14 @@ CDC ?= $(if $(wildcard .venv/bin/cdc),.venv/bin/cdc,cdc)
 ENV_FILE ?= .env
 ENV_PATH = $(if $(filter /%,$(ENV_FILE)),$(ENV_FILE),./$(ENV_FILE))
 LOAD_ENV = set -a; . "$(ENV_PATH)"; set +a;
-COMPOSE = docker compose --env-file $(ENV_FILE)
+COMPOSE = ENV_FILE=$(ENV_PATH) docker compose --env-file $(ENV_FILE)
 PSQL_USER ?= app
 KAFKA_BIN = /opt/kafka/bin
 # `make consume` stops after this many messages.
 MAX ?= 5
 
 .PHONY: venv install lint format typecheck test test-e2e check-env up down reset psql seed generate \
-	register topics consume run-batch
+	register topics consume run-batch dag-check airflow-logs trigger
 
 venv:
 	$(if $(PY311),,$(error Python 3.11 not found. Install it, e.g. `uv python install 3.11`))
@@ -79,3 +79,13 @@ consume: check-env
 
 run-batch: check-env
 	$(LOAD_ENV) $(CDC) run-batch $(ARGS)
+
+# Airflow runs in the compose stack; these look at it. `make airflow-logs ARGS=-f` follows.
+dag-check: check-env
+	$(COMPOSE) exec airflow airflow dags list-import-errors
+
+airflow-logs: check-env
+	$(COMPOSE) logs --tail 200 $(ARGS) airflow
+
+trigger: check-env
+	$(COMPOSE) exec airflow airflow dags trigger cdc_load

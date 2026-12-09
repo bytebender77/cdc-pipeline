@@ -1,7 +1,7 @@
 """SQL shared by both warehouses (docs/INTERFACES.md §4.16).
 
 A template names tables as `{table_name}` and parameters as `@name`. It must never contain `@` or
-braces inside a string literal. Monitoring and housekeeping templates arrive in Phase 10.
+braces inside a string literal. The monitoring and housekeeping templates are at the end.
 """
 
 from __future__ import annotations
@@ -125,4 +125,29 @@ WHERE o.batch_id = @batch_id
      AND NOT EXISTS (SELECT 1 FROM {stg_products} AS sp
                      WHERE sp.batch_id = @batch_id AND sp.product_id = o.product_id))
   )
+"""
+
+# Monitoring (DESIGN §8.3). @cutoff is now minus UNRESOLVED_KEY_GRACE_MINUTES.
+MONITOR_UNRESOLVED_KEYS = """
+SELECT COUNT(*) AS violations FROM {fact_orders}
+WHERE is_deleted = FALSE
+  AND (customer_sk IS NULL OR product_sk IS NULL)
+  AND order_placed_at < @cutoff
+"""
+
+# @since is now minus 24 hours.
+MONITOR_QUARANTINE_24H = """
+SELECT COALESCE(SUM(events_staged), 0) AS staged,
+       COALESCE(SUM(events_quarantined), 0) AS quarantined
+FROM {batch_metadata}
+WHERE status = 'COMMITTED' AND started_at >= @since
+"""
+
+# `{stg_table}` is replaced by the purge code with `{stg_customers}` and so on before render.
+# @cutoff is now minus the retention. Only batches that are over are purged.
+PURGE_STAGING_TEMPLATE = """
+DELETE FROM {stg_table}
+WHERE staged_at < @cutoff
+  AND batch_id IN (SELECT batch_id FROM {batch_metadata}
+                   WHERE status IN ('COMMITTED', 'BLOCKED', 'ABANDONED'))
 """

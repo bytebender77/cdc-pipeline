@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
+from cdc_pipeline.connector import ConnectClient
 from cdc_pipeline.errors import ExtractTimeoutError, KafkaIOError, OffsetOutOfRangeError
 from cdc_pipeline.types import OffsetRange, PartitionLag, RawEvent
 
@@ -110,3 +112,51 @@ class TickingClock:
         current = self.now
         self.now += self.step
         return current
+
+
+def lag(n: int, partition: int = 0) -> PartitionLag:
+    return PartitionLag("cdc.public.orders", partition, 0, n, n)
+
+
+def status(connector: str = "RUNNING", *tasks: str) -> dict[str, Any]:
+    return {
+        "name": "cdc-postgres",
+        "connector": {"state": connector},
+        "tasks": [{"id": i, "state": state} for i, state in enumerate(tasks or ("RUNNING",))],
+    }
+
+
+class FakeConnection:
+    def __init__(self, row: tuple[Any, ...] | None) -> None:
+        self.row, self.sql, self.params = row, "", ()
+
+    def execute(self, sql: str, params: tuple[Any, ...]) -> FakeConnection:
+        self.sql, self.params = sql, params
+        return self
+
+    def fetchone(self) -> tuple[Any, ...] | None:
+        return self.row
+
+
+class StubSource:
+    def __init__(self, lags: list[PartitionLag] | Exception) -> None:
+        self.lags = lags
+
+    def close(self) -> None:
+        pass
+
+    def lag(self, topics: Any) -> list[PartitionLag]:
+        if isinstance(self.lags, Exception):
+            raise self.lags
+        return self.lags
+
+
+class StubConnect(ConnectClient):
+    def __init__(self, reply: dict[str, Any] | Exception) -> None:
+        super().__init__("http://unused")
+        self.reply = reply
+
+    def connector_status(self, name: str) -> dict[str, Any]:
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return self.reply

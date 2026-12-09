@@ -4,11 +4,11 @@ Change data capture from PostgreSQL (`customers`, `products`, `orders`) through 
 into a warehouse (DuckDB locally, BigQuery in production), loaded in bounded write-audit-publish
 batches, with SCD Type 2 history, versioned data contracts and quality gates.
 
-**Status:** Phase 9 of 12 built (source database and traffic generator; Debezium and Kafka; event
+**Status:** Phase 10 of 12 built (source database and traffic generator; Debezium and Kafka; event
 parsing, data contracts and table definitions; the warehouse adapter on DuckDB; bounded extraction
 from Kafka with batch state; validation, audits, the SCD2 and fact transforms, an atomic publish and
-the revenue mart). `cdc run-batch` now takes a batch from Kafka to the mart on DuckDB. Airflow, the
-monitors and BigQuery come in later phases.
+the revenue mart; Airflow runs a batch every 5 minutes, with monitoring and housekeeping). BigQuery,
+the metrics and reconcile tools, and the final documents come in later phases.
 
 ## Quickstart
 
@@ -162,8 +162,51 @@ the last two can be overridden, with `--allow-gates G8,G9`, and the override is 
 batch is final; the next `batch start` reads the same events again. Set `ALERT_WEBHOOK_URL` to send
 alerts to a webhook as well as the log.
 
-Kafka offsets are committed only after a batch is published, which arrives in Phase 9. Until then the
-next `batch start` marks the unfinished batch `ABANDONED` and reads the same events again.
+Kafka offsets are committed only after a batch is published. A batch that stops before that is
+marked `ABANDONED` by the next `batch start`, which reads the same events again.
+
+## Run a whole batch
+
+`cdc run-batch` does every step in one process, from Kafka to the revenue mart, and prints the
+batch id. It exits 0 when there is nothing to read.
+
+```bash
+cdc run-batch
+```
+
+The steps can also be run one at a time: `cdc batch audit`, `cdc batch publish`,
+`cdc batch commit`, then `cdc build-marts`.
+
+```bash
+cdc query "SELECT * FROM mart_revenue_by_tier_daily ORDER BY 1, 2"
+```
+
+## Airflow
+
+`make up` also starts Airflow (http://localhost:8080, no login locally). Create the warehouse once
+inside it, then unpause the three DAGs on the page, or from a shell:
+
+```bash
+docker compose exec airflow /opt/cdc-venv/bin/cdc init-warehouse
+```
+
+```bash
+for dag in cdc_load cdc_monitor cdc_housekeeping; do docker compose exec airflow airflow dags unpause $dag; done
+```
+
+- `cdc_load` runs a batch every 5 minutes, one task per step. A run with nothing to read shows
+  `extract` skipped and still counts as a success. A blocked batch turns `validate` or `audit` red.
+- `cdc_monitor` runs the freshness, lag, connector and quarantine checks (M1 to M6) every 15 minutes
+  and turns red when one fails.
+- `cdc_housekeeping` deletes staging rows of finished batches older than `STAGING_RETENTION_DAYS`.
+
+To let a blocked batch through, set the Airflow Variable `cdc_allow_gates` (for example `G8`), clear
+the whole failed run (in the UI, "Clear run"; clearing only `validate` would find the batch already
+BLOCKED), then delete the variable. `make dag-check` lists DAG import errors,
+`make trigger` starts a `cdc_load` run and `make airflow-logs` shows the container log (`ARGS=-f`
+follows it). All tasks share the pool `warehouse_pool`, which has one slot, because DuckDB lets only
+one process write; do not run `cdc` on the host against the same file while the DAGs are unpaused.
+The warehouse file the DAGs use is `./data/warehouse.duckdb`.
 
 ## Documents
 

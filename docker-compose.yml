@@ -1,4 +1,4 @@
-# Local runtime (docs/DESIGN.md §2.4). Airflow arrives in a later phase.
+# Local runtime (docs/DESIGN.md §2.4).
 # Run it through `make up`, which passes .env to compose.
 name: cdc-pipeline
 
@@ -83,6 +83,62 @@ services:
       retries: 30
       start_period: 20s
 
+  airflow-db:
+    image: postgres:16.4
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_DB: airflow
+      POSTGRES_PASSWORD: ${AIRFLOW_DB_PASSWORD:?set AIRFLOW_DB_PASSWORD in .env}
+    volumes:
+      - airflow_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U airflow -d airflow"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+
+  # The scheduler, api-server and triggerer in one container. Local only: every visitor is an admin.
+  airflow:
+    build:
+      context: .
+      dockerfile: docker/airflow/Dockerfile
+    depends_on:
+      airflow-db:
+        condition: service_healthy
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    # `make` sets ENV_FILE to the file it passes to compose, so both read the same settings.
+    env_file: ${ENV_FILE:-.env}
+    environment:
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:${AIRFLOW_DB_PASSWORD}@airflow-db/airflow
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+      AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: "True"
+      # Inside the compose network the services have other names and ports than on the host.
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      SOURCE_DB_HOST: postgres
+      SOURCE_DB_PORT: "5432"
+      CONNECT_URL: http://connect:8083
+      DUCKDB_PATH: /data/warehouse.duckdb
+      CONTRACTS_DIR: /opt/cdc/contracts
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./src:/opt/cdc/src
+      - ./contracts:/opt/cdc/contracts
+      - ${DATA_DIR:-./data}:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://localhost:8080/api/v2/monitor/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 90s
+
 volumes:
   pg_data:
   kafka_data:
+  airflow_db:

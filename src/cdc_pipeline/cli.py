@@ -40,9 +40,11 @@ from cdc_pipeline.errors import (
 )
 from cdc_pipeline.generator.seed import seed_database
 from cdc_pipeline.generator.traffic import Scenario, TrafficConfig, run_traffic
+from cdc_pipeline.housekeeping import purge_staging
 from cdc_pipeline.kafka_io import make_event_source
 from cdc_pipeline.logging_setup import configure_logging, get_logger
 from cdc_pipeline.marts import build_marts
+from cdc_pipeline.monitor import alert_failures, query_slot_lag_bytes, run_monitor
 from cdc_pipeline.pipeline.batch_store import JSON_COLUMNS, BatchStore
 from cdc_pipeline.pipeline.steps import (
     PipelineContext,
@@ -55,7 +57,7 @@ from cdc_pipeline.pipeline.steps import (
     validate,
 )
 from cdc_pipeline.quality.gates import apply_overrides
-from cdc_pipeline.timeutil import isoformat_z
+from cdc_pipeline.timeutil import isoformat_z, utc_now
 from cdc_pipeline.types import BatchStatus
 from cdc_pipeline.warehouse.factory import make_warehouse
 
@@ -172,6 +174,27 @@ def _build_marts(args: argparse.Namespace, settings: Settings) -> int:
         else:
             ctx.store.get(batch_id)  # must exist
         print(build_marts(ctx.warehouse, ctx.now_fn(), batch_id))
+    return 0
+
+
+def _monitor(args: argparse.Namespace, settings: Settings) -> int:
+    def slot_lag() -> int | None:
+        with _source_connection(settings) as conn:
+            return query_slot_lag_bytes(conn, settings.replication_slot_name)
+
+    with _pipeline(settings, kafka=True) as ctx:
+        assert ctx.source is not None
+        connect = ConnectClient(settings.connect_url)
+        results = run_monitor(settings, ctx.warehouse, ctx.source, connect, slot_lag, utc_now())
+    for result in results:
+        print(json.dumps(result.to_dict()))
+    failed = alert_failures(results, settings.alert_webhook_url)
+    return 3 if args.fail_on_alert and failed else 0
+
+
+def _housekeeping(args: argparse.Namespace, settings: Settings) -> int:
+    with _pipeline(settings, kafka=False) as ctx:
+        print(json.dumps(purge_staging(ctx.warehouse, utc_now(), settings.staging_retention_days)))
     return 0
 
 
@@ -365,6 +388,11 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--triggered-by", default="cli")
     run.add_argument("--allow-gates", type=_gate_ids, default="", metavar="G8,G9")
     run.set_defaults(handler=_run_batch)
+    monitor = commands.add_parser("monitor", help="run the M1 to M6 checks and alert on failures")
+    monitor.add_argument("--fail-on-alert", action="store_true")
+    monitor.set_defaults(handler=_monitor)
+    housekeeping = commands.add_parser("housekeeping", help="delete old staging rows")
+    housekeeping.set_defaults(handler=_housekeeping)
     marts = commands.add_parser("build-marts", help="rebuild the revenue mart")
     marts.add_argument("--batch-id", type=validate_batch_id)
     marts.set_defaults(handler=_build_marts)

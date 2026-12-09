@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from cdc_pipeline.types import RawEvent, Row
+from cdc_pipeline.types import BatchRecord, BatchStatus, RawEvent, Row
 from cdc_pipeline.warehouse.schema import STAGING_TABLES, TABLES
 
 _EXTRACTED_AT = datetime(2026, 12, 9, 10, 15, 0, tzinfo=UTC)
@@ -134,3 +135,38 @@ def make_message(entity: str, op: str, key: int, lsn: int, ts: datetime, **value
         for name, value in row.items()
     }
     return make_envelope(entity, op, row, lsn=lsn, ts_ms=int(ts.timestamp() * 1000))
+
+
+def make_batch(
+    batch_id: str, status: BatchStatus, started_at: datetime, **changes: Any
+) -> BatchRecord:
+    """A batch record; a finished one (COMMITTED, EMPTY, BLOCKED, ABANDONED) ends a minute later."""
+    over = status in (
+        BatchStatus.COMMITTED,
+        BatchStatus.EMPTY,
+        BatchStatus.BLOCKED,
+        BatchStatus.ABANDONED,
+    )
+    record = BatchRecord(
+        batch_id=batch_id,
+        status=status,
+        triggered_by="test",
+        started_at=started_at,
+        updated_at=started_at,
+        finished_at=started_at + timedelta(minutes=1) if over else None,
+        published_at=None,
+        committed_at=None,
+        offset_ranges=(),
+        contract_versions=None,
+        events_total=None,
+        events_skipped=None,
+        events_staged=None,
+        events_quarantined=None,
+        events_applied=None,
+        events_noop=None,
+        max_source_ts=None,
+        gate_results=(),
+        step_durations_ms={},
+        error_message=None,
+    )
+    return replace(record, **changes)

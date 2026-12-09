@@ -198,3 +198,39 @@ Every deviation from docs/INTERFACES.md or docs/DESIGN.md gets an entry before t
   This is DESIGN §11 working as written. Seen live: a generator run with 3% bad rows made 2 of 20
   product events invalid, G8 blocked every run until `--allow-gates G8`, and the override is stored
   on the batch.
+- **D-066 · 2026-12-09 · The Airflow image also copies `README.md`.**
+  `pyproject.toml` names it as the package readme, and `pip install -e` fails without it.
+- **D-067 · 2026-12-09 · Compose reads the same settings file `make` does.**
+  The `airflow` service has `env_file: ${ENV_FILE:-.env}`, and the Makefile now runs compose with
+  `ENV_FILE=<the file it passes to --env-file>`. Without this a throwaway env file (a test stack on
+  other ports and passwords) would have given the container the wrong passwords. The data mount is
+  `${DATA_DIR:-./data}:/data`, so a test stack can use another folder than the real warehouse.
+  Both default to what DESIGN §2.4 says.
+- **D-068 · 2026-12-09 · Airflow starts with its DAGs paused and no tables.**
+  The entrypoint does only what the build plan lists (migrate, pool, standalone). The warehouse is
+  created by hand once, `docker compose exec airflow /opt/cdc-venv/bin/cdc init-warehouse`, and the
+  DAGs are unpaused by hand; the README says how.
+- **D-069 · 2026-12-09 · The image starts through Airflow's own entrypoint.**
+  `CMD ["bash", "/opt/cdc-entrypoint.sh"]`: Airflow's entrypoint runs a command that is not an
+  `airflow` subcommand as it is, so its start-up checks still run. The health check calls
+  `/api/v2/monitor/health`, which needs no login.
+- **D-070 · 2026-12-09 · DAG files use literals so a test can read them.**
+  Values are constants, `+` on strings and `timedelta(...)`, no loops or helpers, so
+  `tests/unit/test_dag_files.py` reads them with `ast`. `pool` is set on each task rather than in
+  `default_args`, and `retry_exponential_backoff=True` marks the two "exponential" rows of §15.2.
+- **D-071 · 2026-12-09 · Rules for the M checks the design left open.**
+  All six are ALERT checks and alert as WARNING. M1 counts the newest COMMITTED or EMPTY batch, so a
+  run of BLOCKED batches goes stale on purpose, and no finished batch at all fails. M3 and M6 pass
+  when there is nothing to measure. M4 uses `connector.is_running` (the connector and at least one
+  task RUNNING). M5 fails when the slot does not exist. A check that cannot run fails with the
+  exception type and text in its message.
+- **D-072 · 2026-12-09 · Test stubs for the monitor live in `tests/fakes.py`.**
+  `StubSource`, `StubConnect`, `FakeConnection`, `lag` and `status`, shared by the unit and CLI
+  tests; `tests/builders.py` gained `make_batch`.
+- **D-073 · 2026-12-09 · Overriding a gate means clearing the whole run, and the variable applies to every run.**
+  A BLOCKED batch is final, so only a run that starts again at `start_batch` plans a new batch that
+  validates with the override. `cdc_allow_gates` is read by whichever `validate` runs next, scheduled
+  or manual, so it should be set only while the failed run is being cleared. Seen live: with it set to
+  G9, a re-run committed 753 mass-delete events (738 of 746 order events were deletes); before that,
+  the same events had turned `validate` red.
+
